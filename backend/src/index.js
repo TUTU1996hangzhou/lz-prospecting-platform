@@ -164,8 +164,6 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '50mb' }))
 app.use(express.urlencoded({ limit: '50mb', extended: true, inflate: true }))
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')))
-// 服务前端构建文件
-app.use(express.static(path.join(__dirname, '../../dist')))
 
 // 设置响应编码为UTF-8
 app.use((req, res, next) => {
@@ -2450,12 +2448,6 @@ function initDefaultUser() {
     saveDatabase()
   }
 }
-
-// Vue Router 兜底：非 API 路由返回 index.html
-app.get('*', (req, res) => {
-  if (req.path.startsWith('/api')) return res.status(404).json({ code: 404, message: 'API 不存在' })
-  res.sendFile(path.join(__dirname, '../../dist/index.html'))
-})
 
 initDatabase().then(() => {
   initDefaultUser()

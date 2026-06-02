@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-良渚古城资产公司勘探项目管理平台 — a full-stack application for managing archaeological prospecting projects, document attachments, and contacts. Built for 良渚古城资产公司 (Liangzhu Ancient City Asset Company).
+良渚古城资产公司勘探项目管理平台 — a full-stack application for managing archaeological prospecting projects, document attachments, and contacts.
 
 ## Architecture
 
-All source code lives in `lz-prospecting-platform/`. The project is a single repo with frontend and backend colocated:
+Frontend and backend are colocated in this directory:
 
 ```
 lz-prospecting-platform/
@@ -34,15 +34,24 @@ lz-prospecting-platform/
 │       ├── index.js              # Express API server (~55KB, all routes in one file)
 │       └── data.db               # sql.js SQLite database (auto-created)
 ├── uploads/                      # Uploaded attachments (served statically)
-├── vite.config.js                # Vite config with proxy to backend
+├── vite.config.js                # Vite config with proxy to backend (:3002)
 └── playwright.config.js          # Playwright E2E config
 ```
 
-### Tech Stack
+### Frontend Stack
+- Vue 3.5+ with Composition API (`<script setup>`)
+- Vite 8 for build/dev
+- Element Plus 2.14 for UI components
+- Vue Router 4 for routing
+- Axios for API calls
+- xlsx for Excel import/export
+- SCSS for styles
 
-**Frontend**: Vue 3.5 (Composition API) + Vite 8 + Element Plus 2.14 + Vue Router 4 + Axios + xlsx + SCSS
-
-**Backend**: Express.js + sql.js (SQLite) + multer (file uploads, max 1GB) + xlsx (Excel generation)
+### Backend Stack
+- Express.js API server (port 3002)
+- sql.js (SQLite, persisted to `backend/src/data.db`)
+- multer for file uploads (max 1GB/file)
+- xlsx for Excel generation
 
 ### API Mock/Real Toggle
 
@@ -66,35 +75,13 @@ Each API function in `src/api/project.js`, `src/api/attachment.js`, etc. checks 
 
 **Material types** (`constants/project.js` — `MATERIAL_LIST`): 9 standard document types required for archival (contracts, reports, photos, etc.).
 
-**File uploads**: Only `.pdf`, `.doc`, `.docx`, `.jpg`, `.jpeg`. Size limits vary by type (PDF 50MB, Word 100MB, images 10MB). Images auto-compressed. SHA-256 integrity verification on upload. The 1GB `maxFileSize` in multer is the hard ceiling; individual route handlers enforce the stricter per-type limits.
+**File uploads**: Only `.pdf`, `.doc`, `.docx`, `.jpg`, `.jpeg`. Size limits vary by type (PDF 50MB, Word 100MB, images 10MB). Images auto-compressed. SHA-256 integrity verification on upload.
 
 **Project archival**: Validates that all 9 required material types have attachments and construction progress is 100% before allowing archive.
 
-## Key API Endpoints
-
-All API routes are prefixed with `/api`. Main route files in `backend/src/index.js`:
-
-| Route | Methods | Description |
-|---|---|---|
-| `/projects` | GET, POST | List/create projects |
-| `/projects/:id` | GET, PUT, DELETE | Project CRUD |
-| `/projects/:id/archive` | POST | Archive project |
-| `/projects/:id/unarchive` | POST | Restore archived project |
-| `/projects/:id/attachments` | GET, POST | List/upload attachments |
-| `/projects/:id/events` | GET, POST | Project timeline events |
-| `/attachments/:id` | DELETE | Delete attachment |
-| `/projects/export` | GET | Export projects to Excel |
-| `/project/template` | GET | Download import template |
-| `/project/import` | POST | Import projects from Excel |
-| `/address-book` | GET, POST | Contact list |
-| `/address-book/import/excel` | POST | Import contacts from Excel |
-| `/statistics` | GET | Dashboard statistics |
-| `/health` | GET | Server health check |
-| `/files/:id` | GET | Download file by attachment ID |
+**Gantt chart**: Uses 5 phase time fields (contract_sign_time, survey_start_time, construction_start_time, report_submit_time, archive_time) for colored segment display.
 
 ## Commands
-
-All commands run from `lz-prospecting-platform/`:
 
 ```bash
 # Frontend
@@ -102,7 +89,7 @@ npm install
 npm run dev              # Dev server on port 5173 (with --host)
 npm run build            # Production build → dist/
 
-# Backend (from lz-prospecting-platform/backend/)
+# Backend (from backend/)
 npm install
 node src/index.js        # API server on port 3002
 
@@ -119,13 +106,38 @@ Run a single test file:
 npx vitest run src/test/api/project.test.js
 ```
 
+## Key API Endpoints
+
+**Projects**: `GET/POST /api/projects`, `GET/PUT/DELETE /api/projects/:id`, `POST /api/projects/:id/archive`, `POST /api/projects/:id/unarchive`
+
+**Attachments**: `GET/POST /api/projects/:projectId/attachments`, `DELETE /api/attachments/:id`
+
+**Import/Export**: `GET /api/project/template`, `POST /api/project/import`, `GET /api/projects/export`
+
+**Address Book**: `GET/POST /api/address-book`, `GET /api/address-book/template`, `POST /api/address-book/import/excel`
+
+**Auth**: login/logout endpoints in `src/api/auth.js`
+
+**Other**: `GET /api/health`, `GET /api/statistics`
+
+## Database Schema
+
+**projects** — Core project data: name, type, location (province/city/district/address), area, status, urgency (1-3), process_phase (1-6), entrusting_unit, team_leader, business_progress (JSON), construction_progress (JSON), is_archived, phase timestamps.
+
+**attachments** — Linked via project_id + material_type_id (9 standard types). Includes md5_hash and original_size for integrity verification.
+
+**events** — Project timeline entries with event type, progress, payment_amount, remark.
+
+**contacts** — Address book: name, unit, position, phone, email.
+
+**users** — User accounts with role (ADMIN/USER). Default: admin/admin123.
+
 ## Deployment
 
-Production deployment is on Alibaba Cloud (阿里云) ECS at `47.96.156.226`:
+Production runs on Alibaba Cloud ECS (`47.96.156.226`):
 - **Frontend**: IIS serves `dist/` on port 80 with URL rewrite (Vue Router fallback) and reverse proxy for `/api` → `localhost:3002`
-- **Backend**: PM2-managed Node.js process (`pm2 start src/index.js --name lz-backend`)
-- **Database**: `backend/src/data.db` (sql.js, persisted to disk)
-- **Full guide**: `阿里云服务器部署指南.md` at repo root
+- **Backend**: PM2-managed Node.js (`pm2 start src/index.js --name lz-backend`)
+- **Full guide**: `../阿里云服务器部署指南.md`
 
 ## Testing
 
@@ -133,5 +145,4 @@ Production deployment is on Alibaba Cloud (阿里云) ECS at `47.96.156.226`:
 - `src/test/e2e/` — Playwright end-to-end tests (project workflow, attachments, data persistence, import/export)
 - `src/test/utils/` — Utility function tests (file helpers)
 - `src/test/components/` — Vue component tests
-- Test setup: `src/test/setup.js`
-- Vitest config in `vite.config.js` under `test` key (jsdom environment)
+- Vitest config in `vite.config.js` under `test` key (jsdom environment, setup: `src/test/setup.js`)
