@@ -1,4 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { useAuthStore } from '../stores/auth'
 
 const routes = [
   {
@@ -41,6 +43,16 @@ const routes = [
     meta: {
       title: '进度管理',
       menuIndex: 'Progress',
+      requiresAuth: true
+    }
+  },
+  {
+    path: '/gantt',
+    name: 'Gantt',
+    component: () => import('../views/progress/Gantt.vue'),
+    meta: {
+      title: '项目甘特图',
+      menuIndex: 'Gantt',
       requiresAuth: true
     }
   },
@@ -120,6 +132,21 @@ const routes = [
       title: '新建项目',
       requiresAuth: true
     }
+  },
+  {
+    path: '/project-map',
+    name: 'ProjectMap',
+    component: () => import('../views/map/ProjectMap.vue'),
+    meta: {
+      title: '项目地图',
+      requiresAuth: true
+    }
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'NotFound',
+    redirect: '/project-list',
+    meta: { requiresAuth: false }
   }
 ]
 
@@ -136,31 +163,22 @@ router.beforeEach((to, from, next) => {
 
   // 检查是否需要登录
   if (to.meta.requiresAuth !== false) {
-    const token = localStorage.getItem('accessToken')
-    const loginTime = localStorage.getItem('loginTime')
-    const now = Date.now()
-    const sevenDays = 7 * 24 * 60 * 60 * 1000
+    const authStore = useAuthStore()
+    authStore.restoreFromStorage()
 
-    // 检查 Token 是否过期（7天）
-    if (!token || (loginTime && now - parseInt(loginTime) > sevenDays)) {
-      // Token 过期或不存在，清除并跳转到登录页
-      localStorage.removeItem('accessToken')
-      localStorage.removeItem('userInfo')
-      localStorage.removeItem('loginTime')
+    // 检查 token 是否过期
+    if (!authStore.accessToken || authStore.isRefreshTokenExpired) {
+      authStore.logout()
       next({ name: 'Login' })
       return
     }
 
     // 检查角色权限
     if (to.meta.roles && to.meta.roles.length > 0) {
-      const userInfo = localStorage.getItem('userInfo')
-      if (userInfo) {
-        const user = JSON.parse(userInfo)
-        if (!to.meta.roles.includes(user.role)) {
-          // 用户角色不在允许列表中，跳转到项目列表
-          next({ name: 'ProjectList' })
-          return
-        }
+      if (!authStore.hasRole(to.meta.roles)) {
+        ElMessage.warning('无访问权限')
+        next({ name: 'ProjectList' })
+        return
       }
     }
   }

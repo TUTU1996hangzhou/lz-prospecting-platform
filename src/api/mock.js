@@ -86,6 +86,18 @@ export const mockProjectList = [
     localHeritageOffice: '金华市文物考古研究所',
     constructionUnit: '金华经济开发区建设局',
     teamLeader: '王琳',
+    entrustingContactId: 'C001',
+    entrustingContactName: '张明',
+    entrustingContactPhone: '13800138001',
+    localHeritageContactId: 'C002',
+    localHeritageContactName: '李华',
+    localHeritageContactPhone: '13900139001',
+    constructionContactId: 'C003',
+    constructionContactName: '王强',
+    constructionContactPhone: '13700137001',
+    teamLeaderContactId: 'C004',
+    teamLeaderContactName: '王琳',
+    teamLeaderContactPhone: '13600136001',
     myselfRouteIds: ['ViewLandBlock'],
     myselfPermissions: ['LAND_MASS_REMINDER'],
     isArchived: false
@@ -160,6 +172,18 @@ export const mockProjectList = [
     localHeritageOffice: '武义县文物管理所',
     constructionUnit: '武义县工业园区管委会',
     teamLeader: '王琳',
+    entrustingContactId: 'C005',
+    entrustingContactName: '赵伟',
+    entrustingContactPhone: '13800138002',
+    localHeritageContactId: 'C006',
+    localHeritageContactName: '刘芳',
+    localHeritageContactPhone: '13900139002',
+    constructionContactId: 'C007',
+    constructionContactName: '陈刚',
+    constructionContactPhone: '13700137002',
+    teamLeaderContactId: 'C004',
+    teamLeaderContactName: '王琳',
+    teamLeaderContactPhone: '13600136001',
     myselfRouteIds: ['ViewLandBlock'],
     myselfPermissions: []
   },
@@ -233,6 +257,18 @@ export const mockProjectList = [
     localHeritageOffice: '武义县文物管理所',
     constructionUnit: '武义县国土资源局',
     teamLeader: '王琳',
+    entrustingContactId: 'C008',
+    entrustingContactName: '孙磊',
+    entrustingContactPhone: '13800138003',
+    localHeritageContactId: 'C006',
+    localHeritageContactName: '刘芳',
+    localHeritageContactPhone: '13900139002',
+    constructionContactId: 'C009',
+    constructionContactName: '周涛',
+    constructionContactPhone: '13700137003',
+    teamLeaderContactId: 'C004',
+    teamLeaderContactName: '王琳',
+    teamLeaderContactPhone: '13600136001',
     myselfRouteIds: ['ViewLandBlock'],
     myselfPermissions: ['LAND_MASS_REMINDER']
   },
@@ -303,6 +339,18 @@ export const mockProjectList = [
     localHeritageOffice: '金东区文物管理所',
     constructionUnit: '金东新城建设投资有限公司',
     teamLeader: '王琳',
+    entrustingContactId: 'C010',
+    entrustingContactName: '吴杰',
+    entrustingContactPhone: '13800138004',
+    localHeritageContactId: 'C011',
+    localHeritageContactName: '郑丽',
+    localHeritageContactPhone: '13900139003',
+    constructionContactId: 'C012',
+    constructionContactName: '黄鹏',
+    constructionContactPhone: '13700137004',
+    teamLeaderContactId: 'C004',
+    teamLeaderContactName: '王琳',
+    teamLeaderContactPhone: '13600136001',
     myselfRouteIds: ['ViewLandBlock'],
     myselfPermissions: []
   },
@@ -378,6 +426,18 @@ export const mockProjectList = [
     localHeritageOffice: '义乌市文物管理所',
     constructionUnit: '义乌市城建局',
     teamLeader: '王琳',
+    entrustingContactId: 'C013',
+    entrustingContactName: '林峰',
+    entrustingContactPhone: '13800138005',
+    localHeritageContactId: 'C014',
+    localHeritageContactName: '何静',
+    localHeritageContactPhone: '13900139004',
+    constructionContactId: 'C015',
+    constructionContactName: '马超',
+    constructionContactPhone: '13700137005',
+    teamLeaderContactId: 'C004',
+    teamLeaderContactName: '王琳',
+    teamLeaderContactPhone: '13600136001',
     myselfRouteIds: ['ViewLandBlock'],
     myselfPermissions: ['LAND_MASS_REMINDER'],
     isArchived: false
@@ -453,6 +513,18 @@ export const mockProjectList = [
     localHeritageOffice: '义乌市文物管理所',
     constructionUnit: '义乌港集团',
     teamLeader: '王琳',
+    entrustingContactId: 'C016',
+    entrustingContactName: '杨帆',
+    entrustingContactPhone: '13800138006',
+    localHeritageContactId: 'C014',
+    localHeritageContactName: '何静',
+    localHeritageContactPhone: '13900139004',
+    constructionContactId: 'C017',
+    constructionContactName: '朱军',
+    constructionContactPhone: '13700137006',
+    teamLeaderContactId: 'C004',
+    teamLeaderContactName: '王琳',
+    teamLeaderContactPhone: '13600136001',
     myselfRouteIds: ['ViewLandBlock'],
     myselfPermissions: ['LAND_MASS_REMINDER'],
     isArchived: false
@@ -523,6 +595,18 @@ export const mockProjectList = [
     localHeritageOffice: '东阳市文物管理所',
     constructionUnit: '东阳市工业园区管委会',
     teamLeader: '王琳',
+    entrustingContactId: 'C018',
+    entrustingContactName: '徐海',
+    entrustingContactPhone: '13800138007',
+    localHeritageContactId: 'C019',
+    localHeritageContactName: '高敏',
+    localHeritageContactPhone: '13900139005',
+    constructionContactId: 'C020',
+    constructionContactName: '梁斌',
+    constructionContactPhone: '13700137007',
+    teamLeaderContactId: 'C004',
+    teamLeaderContactName: '王琳',
+    teamLeaderContactPhone: '13600136001',
     myselfRouteIds: ['ViewLandBlock'],
     myselfPermissions: ['LAND_MASS_REMINDER'],
     isArchived: false
@@ -572,7 +656,7 @@ export const mockUnitList = [
 // 通讯录Mock数据
 export const mockAddressBook = [
   {
-    id: 'CNT001',
+    id: 'CNT001', type: 1,
     name: '王琳',
     unit: '杭州良渚古城资产经营管理有限公司',
     phone: '13800138001',
@@ -580,7 +664,7 @@ export const mockAddressBook = [
     remark: '项目负责人'
   },
   {
-    id: 'CNT002',
+    id: 'CNT002', type: 2,
     name: '李明',
     unit: '浙江省文物考古研究所',
     phone: '13800138002',
@@ -588,7 +672,7 @@ export const mockAddressBook = [
     remark: '考古专家'
   },
   {
-    id: 'CNT003',
+    id: 'CNT003', type: 2,
     name: '张伟',
     unit: '金华市文物考古研究所',
     phone: '13800138003',
@@ -596,7 +680,7 @@ export const mockAddressBook = [
     remark: '现场负责人'
   },
   {
-    id: 'CNT004',
+    id: 'CNT004', type: 4,
     name: '陈静',
     unit: '义乌市文物管理所',
     phone: '13800138004',
@@ -604,7 +688,7 @@ export const mockAddressBook = [
     remark: '地方联络人'
   },
   {
-    id: 'CNT005',
+    id: 'CNT005', type: 2,
     name: '刘强',
     unit: '东阳市文物管理所',
     phone: '13800138005',
@@ -613,7 +697,7 @@ export const mockAddressBook = [
   },
   // 浙江省文物考古研究所
   {
-    id: 'CNT101',
+    id: 'CNT101', type: 2,
     name: '张乃博',
     unit: '浙江省文物考古研究所',
     phone: '18042791526',
@@ -621,7 +705,7 @@ export const mockAddressBook = [
     remark: '负责区域：武义、东阳'
   },
   {
-    id: 'CNT102',
+    id: 'CNT102', type: 2,
     name: '徐峥晨',
     unit: '浙江省文物考古研究所',
     phone: '15024393108',
@@ -629,7 +713,7 @@ export const mockAddressBook = [
     remark: '负责区域：金华市区'
   },
   {
-    id: 'CNT103',
+    id: 'CNT103', type: 2,
     name: '易俊龙',
     unit: '浙江省文物考古研究所',
     phone: '17771745986',
@@ -637,7 +721,7 @@ export const mockAddressBook = [
     remark: '负责区域：义乌市'
   },
   {
-    id: 'CNT104',
+    id: 'CNT104', type: 2,
     name: '郭军锐',
     unit: '浙江省文物考古研究所',
     phone: '13894742198',
@@ -645,7 +729,7 @@ export const mockAddressBook = [
     remark: '负责区域：武义'
   },
   {
-    id: 'CNT105',
+    id: 'CNT105', type: 2,
     name: '尚小珊',
     unit: '浙江省文物考古研究所',
     phone: '15158090165',
@@ -653,7 +737,7 @@ export const mockAddressBook = [
     remark: '负责业务：合同审查'
   },
   {
-    id: 'CNT106',
+    id: 'CNT106', type: 2,
     name: '刘雨宁',
     unit: '浙江省文物考古研究所',
     phone: '15757130855',
@@ -662,7 +746,7 @@ export const mockAddressBook = [
   },
   // 地方文保所
   {
-    id: 'CNT201',
+    id: 'CNT201', type: 2,
     name: '龚斌斌',
     unit: '义乌市文物保护所',
     phone: '13575989858',
@@ -670,7 +754,7 @@ export const mockAddressBook = [
     remark: '义乌文保所'
   },
   {
-    id: 'CNT202',
+    id: 'CNT202', type: 2,
     name: '林发良',
     unit: '东阳市文物保护所',
     phone: '13780122003',
@@ -679,7 +763,7 @@ export const mockAddressBook = [
   },
   // 陕西金石
   {
-    id: 'CNT301',
+    id: 'CNT301', type: 3,
     name: '郑子琪',
     unit: '陕西金石',
     phone: '18706752576',
@@ -687,7 +771,7 @@ export const mockAddressBook = [
     remark: ''
   },
   {
-    id: 'CNT302',
+    id: 'CNT302', type: 3,
     name: '马金虎',
     unit: '陕西金石',
     phone: '13402933898',
@@ -695,7 +779,7 @@ export const mockAddressBook = [
     remark: ''
   },
   {
-    id: 'CNT303',
+    id: 'CNT303', type: 3,
     name: '雷军岐',
     unit: '陕西金石',
     phone: '13892727803',
@@ -703,7 +787,7 @@ export const mockAddressBook = [
     remark: ''
   },
   {
-    id: 'CNT304',
+    id: 'CNT304', type: 3,
     name: '田永良',
     unit: '陕西金石',
     phone: '13571529457',
@@ -711,7 +795,7 @@ export const mockAddressBook = [
     remark: ''
   },
   {
-    id: 'CNT305',
+    id: 'CNT305', type: 3,
     name: '杨凯',
     unit: '陕西金石',
     phone: '18091879365',

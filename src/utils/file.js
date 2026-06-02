@@ -60,17 +60,17 @@ export function isPdfFile(fileName) {
   return ext === '.pdf'
 }
 
-// 计算文件的MD5哈希
-export async function computeMD5(file) {
+// 计算文件的 SHA-256 哈希值
+export async function computeSHA256(file) {
   const buffer = await file.arrayBuffer()
   const hashBuffer = await crypto.subtle.digest('SHA-256', buffer)
   const hashArray = Array.from(new Uint8Array(hashBuffer))
   return hashArray.map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
-// 计算文件的大小校验值 (使用MD5)
+// 计算文件的哈希值 (别名)
 export async function computeFileHash(file) {
-  return computeMD5(file)
+  return computeSHA256(file)
 }
 
 // 下载文件

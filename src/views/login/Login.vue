@@ -1,15 +1,28 @@
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { login } from '../../api/auth'
+import { useAuthStore } from '../../stores/auth'
 
 const router = useRouter()
+const authStore = useAuthStore()
 
 const loading = ref(false)
+const rememberMe = ref(false)
 const formData = reactive({
   username: '',
   password: ''
+})
+
+// 恢复保存的凭据（如果启用记住我）
+onMounted(() => {
+  const savedUsername = localStorage.getItem('saved_username')
+  const savedPassword = localStorage.getItem('saved_password')
+  if (savedUsername && savedPassword) {
+    formData.username = savedUsername
+    try { formData.password = atob(savedPassword) } catch { formData.password = savedPassword }
+    rememberMe.value = true
+  }
 })
 
 const formRules = {
@@ -25,24 +38,23 @@ const handleLogin = async () => {
 
   loading.value = true
   try {
-    const res = await login(formData.username, formData.password)
-    if (res.code === 200) {
-      // 保存 Token 和用户信息到 localStorage
-      // 后端返回格式: { token, userInfo: { id, name, role } }
-      const token = res.data.token
-      const userInfo = res.data.userInfo || res.data.user
-      localStorage.setItem('accessToken', token)
-      localStorage.setItem('userInfo', JSON.stringify(userInfo))
-      localStorage.setItem('loginTime', Date.now().toString())
+    await authStore.login(formData.username, formData.password)
 
-      ElMessage.success('登录成功')
-      router.push({ name: 'ProjectList' })
+    // 记住我功能：保存用户名（密码用简单编码，不清真但避免明文）
+    if (rememberMe.value) {
+      localStorage.setItem('saved_username', formData.username)
+      localStorage.setItem('saved_password', btoa(formData.password))
     } else {
-      ElMessage.error(res.message || '登录失败')
+      localStorage.removeItem('saved_username')
+      localStorage.removeItem('saved_password')
     }
+
+    ElMessage.success('登录成功')
+    router.push({ name: 'ProjectList' })
   } catch (error) {
     console.error('登录失败:', error)
-    ElMessage.error('登录失败')
+    const msg = error?.response?.data?.message || error?.message || '登录失败'
+    ElMessage.error(msg)
   } finally {
     loading.value = false
   }
@@ -93,6 +105,10 @@ const handleLogin = async () => {
           </el-form-item>
 
           <el-form-item>
+            <el-checkbox v-model="rememberMe">记住我</el-checkbox>
+          </el-form-item>
+
+          <el-form-item>
             <el-button
               type="primary"
               size="large"
@@ -121,7 +137,7 @@ const handleLogin = async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: #F5F7FA;
 }
 
 .login-container {
@@ -132,7 +148,6 @@ const handleLogin = async () => {
 .login-header {
   text-align: center;
   margin-bottom: 30px;
-  color: #fff;
 
   .logo {
     display: flex;
@@ -142,18 +157,20 @@ const handleLogin = async () => {
     margin-bottom: 8px;
 
     .logo-icon {
-      font-size: 36px;
+      font-size: 32px;
+      color: #1D4ED8;
     }
 
     .logo-text {
       font-size: 24px;
       font-weight: 600;
+      color: #1F2937;
     }
   }
 
   .platform-name {
     font-size: 14px;
-    opacity: 0.9;
+    color: #6B7280;
   }
 }
 

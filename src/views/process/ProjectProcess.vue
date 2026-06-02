@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { getProjectList } from '../../api/project'
 import { PROJECT_PHASES } from '../../constants/project'
@@ -8,13 +8,13 @@ const router = useRouter()
 const loading = ref(false)
 const projectList = ref([])
 
-// 5个主要流程阶段
+// 5个主阶段（概览卡片）
 const mainPhases = [
-  { id: 1, name: '合同签订', icon: 'Document', color: '#2D5B99' },
-  { id: 2, name: '现场踏勘', icon: 'Location', color: '#3A7D44' },
-  { id: 3, name: '进场勘探', icon: 'Tools', color: '#D97706' },
-  { id: 4, name: '报告审核', icon: 'DocumentCopy', color: '#7C3AED' },
-  { id: 5, name: '结款归档', icon: 'Money', color: '#10B981' }
+  { id: 1, name: '合同签订', icon: 'Document', color: '#2D5B99', subRange: [1, 1] },
+  { id: 2, name: '现场踏勘', icon: 'Location', color: '#3A7D44', subRange: [2, 3] },
+  { id: 3, name: '进场勘探', icon: 'Tools', color: '#D97706', subRange: [4, 6] },
+  { id: 4, name: '报告审核', icon: 'DocumentCopy', color: '#7C3AED', subRange: [7, 8] },
+  { id: 5, name: '结款归档', icon: 'Money', color: '#059669', subRange: [9, 10] }
 ]
 
 const fetchProjectList = async () => {
@@ -29,49 +29,84 @@ const fetchProjectList = async () => {
   }
 }
 
-// 根据项目流程状态获取阶段进度
-const getProjectPhaseProgress = (project) => {
-  return project.processPhase || 1
-}
-
-// 根据 processPhase 映射阶段名称（兼容后端不返回 processStatus 的情况）
-const PHASE_NAME_MAP = {
-  1: '合同签订',
-  2: '现场踏勘',
-  3: '进场勘探',
-  4: '报告审核',
-  5: '结款归档'
-}
-
-// 获取项目当前阶段信息
+// 根据 processPhase 获取阶段详情（10子阶段）
 const getCurrentPhaseInfo = (project) => {
   const phase = project.processPhase || 1
-  return { id: phase, name: PHASE_NAME_MAP[phase] || '未知' }
+  const phaseDef = PROJECT_PHASES.find(p => p.id === phase)
+  return {
+    id: phase,
+    name: phaseDef?.name || '未知',
+    icon: phaseDef?.icon || 'QuestionFilled',
+    description: phaseDef?.description || ''
+  }
 }
 
-// 获取阶段状态
-const getPhaseStatus = (project, phaseId) => {
-  const currentPhase = project.processPhase || 1
-  if (phaseId < currentPhase) return 'completed'
-  if (phaseId === currentPhase) return 'current'
-  return 'pending'
+// 获取主阶段 ID（从 10 子阶段映射到 5 主阶段）
+const getMainPhaseId = (subPhase) => {
+  if (subPhase <= 1) return 1
+  if (subPhase <= 3) return 2
+  if (subPhase <= 6) return 3
+  if (subPhase <= 8) return 4
+  return 5
 }
 
-// 获取阶段项目百分比（保留两位小数）
-const getPhasePercentage = (phaseId) => {
+// 获取阶段项目百分比
+const getPhasePercentage = (mainPhase) => {
   if (projectList.value.length === 0) return 0
-  const count = getPhaseProjectCount(phaseId)
+  const [subMin, subMax] = mainPhase.subRange
+  const count = projectList.value.filter(p => {
+    const sp = p.processPhase || 1
+    return sp >= subMin && sp <= subMax && !p.isArchived
+  }).length
   return Number((count / projectList.value.length * 100).toFixed(2))
+}
+
+// 获取主阶段项目数
+const getPhaseProjectCount = (mainPhase) => {
+  const [subMin, subMax] = mainPhase.subRange
+  return projectList.value.filter(p => {
+    const sp = p.processPhase || 1
+    return sp >= subMin && sp <= subMax && !p.isArchived
+  }).length
+}
+
+// 获取子阶段状态标签
+const getSubPhaseTag = (project, subPhaseId) => {
+  const current = project.processPhase || 1
+  const phaseDef = PROJECT_PHASES.find(p => p.id === subPhaseId)
+  if (subPhaseId < current) return { text: phaseDef?.name || '已完成', type: 'success' }
+  if (subPhaseId === current) return { text: phaseDef?.name || '当前', type: 'warning' }
+  return { text: phaseDef?.name || '待处理', type: 'info' }
+}
+
+// 获取勘探状态文本
+const getExplorationStatus = (project) => {
+  const sp = project.processPhase || 1
+  if (sp >= 6) return { text: '已完成', type: 'success' }
+  if (sp >= 5) return { text: '进行中', type: 'warning' }
+  if (sp >= 4) return { text: '待审批', type: 'info' }
+  return { text: '-', type: 'info' }
+}
+
+// 获取报告状态文本
+const getReportStatus = (project) => {
+  const sp = project.processPhase || 1
+  if (sp >= 8) return { text: '已审批', type: 'success' }
+  if (sp >= 7) return { text: '审核中', type: 'primary' }
+  return { text: '-', type: 'info' }
+}
+
+// 获取结款状态文本
+const getPaymentStatus = (project) => {
+  const sp = project.processPhase || 1
+  if (sp >= 10) return { text: '已归档', type: 'success' }
+  if (sp >= 9) return { text: '待结款', type: 'warning' }
+  return { text: '-', type: 'info' }
 }
 
 // 跳转到项目详情
 const handleViewProject = (project) => {
   router.push({ name: 'ProjectDetail', params: { id: project.projectId } })
-}
-
-// 统计各阶段项目数量
-const getPhaseProjectCount = (phaseId) => {
-  return projectList.value.filter(p => p.processPhase === phaseId && !p.isArchived).length
 }
 
 onMounted(() => {
@@ -93,7 +128,7 @@ onMounted(() => {
         </div>
       </template>
 
-      <!-- 主要流程阶段 -->
+      <!-- 5大主阶段概览 -->
       <div class="main-phases">
         <div
           v-for="phase in mainPhases"
@@ -104,10 +139,10 @@ onMounted(() => {
             <el-icon><component :is="phase.icon" /></el-icon>
           </div>
           <div class="phase-name">{{ phase.name }}</div>
-          <div class="phase-count">{{ getPhaseProjectCount(phase.id) }} 个项目</div>
+          <div class="phase-count">{{ getPhaseProjectCount(phase) }} 个项目</div>
           <div class="phase-progress">
             <el-progress
-              :percentage="getPhasePercentage(phase.id)"
+              :percentage="getPhasePercentage(phase)"
               :stroke-width="6"
               :color="phase.color"
             />
@@ -115,16 +150,43 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 详细流程阶段 -->
+      <!-- 10子阶段流程统计 -->
+      <div class="sub-phases-section">
+        <div class="section-title">
+          <el-icon><List /></el-icon>
+          子阶段分布
+        </div>
+        <div class="sub-phase-grid">
+          <div
+            v-for="sp in PROJECT_PHASES"
+            :key="sp.id"
+            class="sub-phase-card"
+            :class="{ 'is-active': projectList.some(p => (p.processPhase || 1) === sp.id) }"
+          >
+            <div class="sp-icon">
+              <el-icon><component :is="sp.icon" /></el-icon>
+            </div>
+            <div class="sp-info">
+              <div class="sp-name">{{ sp.name }}</div>
+              <div class="sp-desc">{{ sp.description }}</div>
+            </div>
+            <div class="sp-count">
+              {{ projectList.filter(p => (p.processPhase || 1) === sp.id).length }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 项目列表 -->
       <div class="detail-phases">
         <div class="section-title">
           <el-icon><List /></el-icon>
-          详细流程阶段
+          项目明细
         </div>
 
         <el-table :data="projectList" stripe border style="width: 100%">
-          <el-table-column prop="name" label="项目名称" min-width="250" show-overflow-tooltip />
-          <el-table-column label="当前阶段" width="180">
+          <el-table-column prop="name" label="项目名称" min-width="220" show-overflow-tooltip />
+          <el-table-column label="当前阶段" width="160">
             <template #default="{ row }">
               <el-tag
                 :type="row.isArchived ? 'info' : 'primary'"
@@ -134,58 +196,42 @@ onMounted(() => {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="流程进度" width="200">
+          <el-table-column label="子阶段进度" width="280">
             <template #default="{ row }">
-              <el-steps :space="50" :active="getProjectPhaseProgress(row) - 1" finish-status="success" size="small">
-                <el-step title="合同" />
-                <el-step title="踏勘" />
-                <el-step title="勘探" />
-                <el-step title="报告" />
-                <el-step title="归档" />
+              <el-steps :space="28" :active="(row.processPhase || 1) - 1" finish-status="success" size="small" align-center>
+                <el-step v-for="sp in PROJECT_PHASES" :key="sp.id" :title="sp.name.replace('待', '').replace('已', '')" />
               </el-steps>
             </template>
           </el-table-column>
-          <el-table-column label="合同状态" width="100">
+          <el-table-column label="合同" width="80" align="center">
             <template #default="{ row }">
-              <el-tag v-if="row.processPhase > 1" type="success" size="small">已签订</el-tag>
-              <el-tag v-else type="warning" size="small">待签订</el-tag>
+              <el-tag v-if="(row.processPhase || 1) > 1" type="success" size="small">已签</el-tag>
+              <el-tag v-else type="warning" size="small">待签</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="踏勘状态" width="100">
+          <el-table-column label="踏勘" width="80" align="center">
             <template #default="{ row }">
-              <el-tag v-if="row.processPhase > 2" type="success" size="small">已完成</el-tag>
-              <el-tag v-else-if="row.processPhase === 2" type="warning" size="small">待踏勘</el-tag>
+              <el-tag v-if="(row.processPhase || 1) > 3" type="success" size="small">完成</el-tag>
+              <el-tag v-else-if="(row.processPhase || 1) >= 2" type="warning" size="small">进行</el-tag>
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column label="勘探进度" width="120">
+          <el-table-column label="勘探" width="80" align="center">
             <template #default="{ row }">
-              <template v-if="row.constructionProgress">
-                <el-progress
-                  :percentage="Number((row.constructionProgress.surveyProgress || 0).toFixed(2))"
-                  :stroke-width="8"
-                  :color="row.constructionProgress.surveyProgress === 100 ? '#10B981' : '#D97706'"
-                />
-              </template>
-              <span v-else>-</span>
+              <el-tag :type="getExplorationStatus(row).type" size="small">{{ getExplorationStatus(row).text }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="验收状态" width="100">
+          <el-table-column label="报告" width="80" align="center">
             <template #default="{ row }">
-              <el-tag v-if="row.processPhase > 4" type="success" size="small">已验收</el-tag>
-              <el-tag v-else-if="row.processPhase === 4" type="warning" size="small">待验收</el-tag>
-              <span v-else>-</span>
+              <el-tag :type="getReportStatus(row).type" size="small">{{ getReportStatus(row).text }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="报告状态" width="120">
+          <el-table-column label="结款" width="80" align="center">
             <template #default="{ row }">
-              <el-tag v-if="row.processPhase > 4" type="success" size="small">已完成</el-tag>
-              <el-tag v-else-if="row.processPhase === 4" type="primary" size="small">审核中</el-tag>
-              <el-tag v-else-if="row.processPhase === 3" type="warning" size="small">待编制</el-tag>
-              <span v-else>-</span>
+              <el-tag :type="getPaymentStatus(row).type" size="small">{{ getPaymentStatus(row).text }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="100" fixed="right">
+          <el-table-column label="操作" width="80" fixed="right" align="center">
             <template #default="{ row }">
               <el-button type="primary" link @click="handleViewProject(row)">查看</el-button>
             </template>
@@ -259,6 +305,79 @@ onMounted(() => {
 
     .phase-progress {
       padding: 0 10px;
+    }
+  }
+}
+
+.sub-phases-section {
+  margin-bottom: 32px;
+}
+
+.sub-phase-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 12px;
+
+  .sub-phase-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    background: #fafbfc;
+    border-radius: 8px;
+    border: 1px solid #ebeef5;
+    transition: all 0.2s;
+
+    &.is-active {
+      border-color: #409eff;
+      background: #f0f5ff;
+    }
+
+    .sp-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: #e4e7ed;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      color: #606266;
+      flex-shrink: 0;
+    }
+
+    .sp-info {
+      flex: 1;
+      min-width: 0;
+
+      .sp-name {
+        font-size: 13px;
+        font-weight: 600;
+        color: #303133;
+      }
+
+      .sp-desc {
+        font-size: 11px;
+        color: #909399;
+        margin-top: 2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    .sp-count {
+      width: 28px;
+      height: 28px;
+      border-radius: 14px;
+      background: #409eff;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 600;
+      flex-shrink: 0;
     }
   }
 }

@@ -8,6 +8,7 @@ const dialogVisible = ref(false)
 const dialogTitle = ref('添加用户')
 const isEdit = ref(false)
 const currentUserId = ref(null)
+const formRef = ref(null)
 
 const searchKeyword = ref('')
 const searchRole = ref('')
@@ -132,7 +133,10 @@ const handleRoleChange = (value) => {
 }
 
 const handleSubmit = async () => {
+  if (!formRef.value) return
   try {
+    // 表单验证（编辑时密码可选）
+    await formRef.value.validate()
     if (isEdit.value) {
       const data = { ...formData }
       if (!data.password) {
@@ -156,8 +160,10 @@ const handleSubmit = async () => {
     dialogVisible.value = false
     fetchUserList()
   } catch (error) {
-    console.error('提交失败:', error)
-    ElMessage.error(isEdit.value ? '更新失败' : '添加失败')
+    if (error !== false) { // false 表示验证不通过，不算错误
+      console.error('提交失败:', error)
+      ElMessage.error(isEdit.value ? '更新失败' : '添加失败')
+    }
   }
 }
 

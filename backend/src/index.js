@@ -11,12 +11,161 @@ const crypto = require('crypto')
 const app = express()
 const PORT = 3002
 
+// ============ Token 工具（基于 crypto HMAC-SHA256） ============
+
+const TOKEN_SECRET = crypto.randomBytes(32).toString('hex')  // 每次启动随机生成密钥
+const ACCESS_TOKEN_EXPIRY = 2 * 60 * 60 * 1000   // 2 小时
+const REFRESH_TOKEN_EXPIRY = 7 * 24 * 60 * 60 * 1000  // 7 天
+
+// 活跃 token 存储（内存，重启后失效，用户需重新登录）
+const activeTokens = new Map()  // token -> { userId, username, role, type: 'access'|'refresh', expiresAt }
+
+/**
+ * 生成 token
+ * @param {Object} payload - { userId, username, role, name }
+ * @param {'access'|'refresh'} type
+ * @returns {string}
+ */
+function generateToken(payload, type) {
+  const now = Date.now()
+  const expiry = type === 'access' ? ACCESS_TOKEN_EXPIRY : REFRESH_TOKEN_EXPIRY
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'token', v: 1 })).toString('base64url')
+  const body = Buffer.from(JSON.stringify({
+    ...payload,
+    iat: now,
+    exp: now + expiry,
+    jti: crypto.randomUUID(),
+    type
+  })).toString('base64url')
+  const signature = crypto.createHmac('sha256', TOKEN_SECRET)
+    .update(`${header}.${body}`)
+    .digest('base64url')
+  const token = `${header}.${body}.${signature}`
+  activeTokens.set(token, { userId: payload.userId, username: payload.username, role: payload.role, type, expiresAt: now + expiry })
+  return token
+}
+
+/**
+ * 验证 token
+ * @param {string} token
+ * @returns {{ valid: boolean, payload?: Object, error?: string }}
+ */
+function verifyToken(token) {
+  // 检查 token 是否在活跃列表中
+  const stored = activeTokens.get(token)
+  if (!stored) return { valid: false, error: 'Token 无效或已失效' }
+
+  // 检查是否过期
+  if (Date.now() > stored.expiresAt) {
+    activeTokens.delete(token)
+    return { valid: false, error: 'Token 已过期' }
+  }
+
+  // 验证签名
+  const parts = token.split('.')
+  if (parts.length !== 3) return { valid: false, error: 'Token 格式错误' }
+
+  const signature = crypto.createHmac('sha256', TOKEN_SECRET)
+    .update(`${parts[0]}.${parts[1]}`)
+    .digest('base64url')
+
+  if (signature !== parts[2]) {
+    activeTokens.delete(token)
+    return { valid: false, error: 'Token 签名无效' }
+  }
+
+  // 解码 payload
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString())
+    return { valid: true, payload }
+  } catch {
+    return { valid: false, error: 'Token 解析失败' }
+  }
+}
+
+/**
+ * 使 token 失效（退出登录）
+ */
+function revokeToken(token) {
+  activeTokens.delete(token)
+}
+
+// 清理过期 token（每30分钟）
+setInterval(() => {
+  const now = Date.now()
+  for (const [token, data] of activeTokens.entries()) {
+    if (now > data.expiresAt) {
+      activeTokens.delete(token)
+    }
+  }
+}, 30 * 60 * 1000)
+
+/**
+ * 密码哈希（SHA-256 + salt）
+ */
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex')
+  const hash = crypto.createHash('sha256').update(password + salt).digest('hex')
+  return `${salt}:${hash}`
+}
+
+/**
+ * 验证密码
+ */
+function verifyPassword(password, storedHash) {
+  // 兼容旧的明文密码：如果不含冒号，直接比对
+  if (!storedHash.includes(':')) {
+    return password === storedHash
+  }
+  const [salt, hash] = storedHash.split(':')
+  const computed = crypto.createHash('sha256').update(password + salt).digest('hex')
+  return computed === hash
+}
+
+// 免认证路径白名单
+const PUBLIC_PATHS = [
+  { method: 'POST', path: '/api/auth/login' },
+  { method: 'POST', path: '/api/auth/refresh' },
+  { method: 'GET', path: '/' },
+  { method: 'GET', path: '/api/health' }
+]
+
+// 管理员权限检查中间件
+const requireAdmin = (req, res, next) => {
+  if (!req.user || req.user.role !== 'ADMIN') {
+    return res.status(403).json({ code: 403, message: '无权限，仅管理员可执行此操作' })
+  }
+  next()
+}
+
 app.use(cors())
-app.use(express.json({ verify: (req, res, buf) => {
-  req.rawBody = buf
-}}))
-app.use(express.urlencoded({ extended: true, inflate: true }))
+
+// 认证中间件（排除白名单路径，放行 OPTIONS 预检）
+app.use((req, res, next) => {
+  if (req.method === 'OPTIONS') return next()
+
+  const isPublic = PUBLIC_PATHS.some(p => p.method === req.method && p.path === req.path)
+  if (isPublic) return next()
+
+  const authHeader = req.headers.authorization
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ code: 401, message: '未提供认证令牌' })
+  }
+
+  const token = authHeader.substring(7)
+  const result = verifyToken(token)
+  if (!result.valid) {
+    return res.status(401).json({ code: 401, message: result.error })
+  }
+
+  req.user = result.payload
+  next()
+})
+app.use(express.json({ limit: '50mb' }))
+app.use(express.urlencoded({ limit: '50mb', extended: true, inflate: true }))
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')))
+// 服务前端构建文件
+app.use(express.static(path.join(__dirname, '../../dist')))
 
 // 设置响应编码为UTF-8
 app.use((req, res, next) => {
@@ -29,6 +178,7 @@ app.get('/', (req, res) => {
   res.json({ message: '考古勘探项目管理平台后端API', version: '1.0.0' })
 })
 
+const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.jpg', '.jpeg']
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     const uploadDir = path.join(__dirname, '../uploads')
@@ -38,7 +188,8 @@ const storage = multer.diskStorage({
     cb(null, uploadDir)
   },
   filename: (req, file, cb) => {
-    const uniqueName = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}${path.extname(file.originalname)}`
+    const ext = path.extname(file.originalname).toLowerCase()
+    const uniqueName = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}${ext}`
     cb(null, uniqueName)
   }
 })
@@ -46,6 +197,14 @@ const upload = multer({
   storage,
   limits: {
     fileSize: 100 * 1024 * 1024  // 100MB (doc limit, largest of our formats)
+  },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase()
+    if (ALLOWED_EXTENSIONS.includes(ext)) {
+      cb(null, true)
+    } else {
+      cb(new Error(`不允许的文件类型：${ext}，仅支持：${ALLOWED_EXTENSIONS.join(', ')}`))
+    }
   }
 })
 
@@ -59,7 +218,7 @@ const toProjectRow = (p) => {
   try {
     businessProgress = p.business_progress ? JSON.parse(p.business_progress) : null
     constructionProgress = p.construction_progress ? JSON.parse(p.construction_progress) : null
-  } catch (e) {}
+  } catch (e) { console.error('解析业务进度JSON失败:', e.message) }
   return {
     projectId: p.id,
     name: p.name,
@@ -82,6 +241,18 @@ const toProjectRow = (p) => {
     localHeritageOffice: p.local_heritage_office,
     constructionUnit: p.construction_unit,
     teamLeader: p.team_leader,
+    entrustingContactId: p.entrusting_contact_id,
+    entrustingContactName: p.entrusting_contact_name,
+    entrustingContactPhone: p.entrusting_contact_phone,
+    localHeritageContactId: p.local_heritage_contact_id,
+    localHeritageContactName: p.local_heritage_contact_name,
+    localHeritageContactPhone: p.local_heritage_contact_phone,
+    constructionContactId: p.construction_contact_id,
+    constructionContactName: p.construction_contact_name,
+    constructionContactPhone: p.construction_contact_phone,
+    teamLeaderContactId: p.team_leader_contact_id,
+    teamLeaderContactName: p.team_leader_contact_name,
+    teamLeaderContactPhone: p.team_leader_contact_phone,
     businessProgress,
     constructionProgress,
     isArchived: p.is_archived === 1,
@@ -90,21 +261,14 @@ const toProjectRow = (p) => {
     surveyStartTime: p.survey_start_time,
     constructionStartTime: p.construction_start_time,
     reportSubmitTime: p.report_submit_time,
-    archiveTime: p.archive_time
+    archiveTime: p.archive_time,
+    projectDispatchTime: p.project_dispatch_time,
+    projectCompletionTime: p.project_completion_time,
+    projectAcceptanceTime: p.project_acceptance_time,
+    approvalTime: p.approval_time,
+    invoiceTime: p.invoice_time
   }
 }
-
-const toAttachmentRow = (a) => ({
-  fileId: a.id,
-  fileName: a.file_name,
-  fileSize: a.file_size,
-  uploadTime: a.upload_time,
-  uploadUser: a.upload_user,
-  downloadUrl: `/uploads/${path.basename(a.file_path)}`,
-  md5Hash: a.md5_hash,
-  originalSize: a.original_size,
-  integrityVerified: a.integrity_verified === 1
-})
 
 let db = null
 
@@ -217,9 +381,43 @@ async function initDatabase() {
     { name: 'survey_start_time', sql: 'ALTER TABLE projects ADD COLUMN survey_start_time TEXT' },
     { name: 'construction_start_time', sql: 'ALTER TABLE projects ADD COLUMN construction_start_time TEXT' },
     { name: 'report_submit_time', sql: 'ALTER TABLE projects ADD COLUMN report_submit_time TEXT' },
-    { name: 'archive_time', sql: 'ALTER TABLE projects ADD COLUMN archive_time TEXT' }
+    { name: 'archive_time', sql: 'ALTER TABLE projects ADD COLUMN archive_time TEXT' },
+    { name: 'project_dispatch_time', sql: 'ALTER TABLE projects ADD COLUMN project_dispatch_time TEXT' },
+    { name: 'project_completion_time', sql: 'ALTER TABLE projects ADD COLUMN project_completion_time TEXT' },
+    { name: 'project_acceptance_time', sql: 'ALTER TABLE projects ADD COLUMN project_acceptance_time TEXT' },
+    { name: 'approval_time', sql: 'ALTER TABLE projects ADD COLUMN approval_time TEXT' },
+    { name: 'invoice_time', sql: 'ALTER TABLE projects ADD COLUMN invoice_time TEXT' }
   ]
   phaseColumns.forEach(col => {
+    try {
+      const infoStmt = db.prepare(`PRAGMA table_info(projects)`)
+      const existingCols = []
+      while (infoStmt.step()) {
+        existingCols.push(infoStmt.getAsObject().name)
+      }
+      infoStmt.free()
+      if (!existingCols.includes(col.name)) {
+        db.run(col.sql)
+      }
+    } catch (e) {}
+  })
+
+  // 增加联系人字段（与通讯录联动）
+  const contactColumns = [
+    { name: 'entrusting_contact_id', sql: 'ALTER TABLE projects ADD COLUMN entrusting_contact_id TEXT' },
+    { name: 'entrusting_contact_name', sql: 'ALTER TABLE projects ADD COLUMN entrusting_contact_name TEXT' },
+    { name: 'entrusting_contact_phone', sql: 'ALTER TABLE projects ADD COLUMN entrusting_contact_phone TEXT' },
+    { name: 'local_heritage_contact_id', sql: 'ALTER TABLE projects ADD COLUMN local_heritage_contact_id TEXT' },
+    { name: 'local_heritage_contact_name', sql: 'ALTER TABLE projects ADD COLUMN local_heritage_contact_name TEXT' },
+    { name: 'local_heritage_contact_phone', sql: 'ALTER TABLE projects ADD COLUMN local_heritage_contact_phone TEXT' },
+    { name: 'construction_contact_id', sql: 'ALTER TABLE projects ADD COLUMN construction_contact_id TEXT' },
+    { name: 'construction_contact_name', sql: 'ALTER TABLE projects ADD COLUMN construction_contact_name TEXT' },
+    { name: 'construction_contact_phone', sql: 'ALTER TABLE projects ADD COLUMN construction_contact_phone TEXT' },
+    { name: 'team_leader_contact_id', sql: 'ALTER TABLE projects ADD COLUMN team_leader_contact_id TEXT' },
+    { name: 'team_leader_contact_name', sql: 'ALTER TABLE projects ADD COLUMN team_leader_contact_name TEXT' },
+    { name: 'team_leader_contact_phone', sql: 'ALTER TABLE projects ADD COLUMN team_leader_contact_phone TEXT' }
+  ]
+  contactColumns.forEach(col => {
     try {
       // 检查列是否已存在
       const infoStmt = db.prepare(`PRAGMA table_info(projects)`)
@@ -258,6 +456,24 @@ async function initDatabase() {
     }
   })
 
+  // 增加通讯录类型字段
+  try {
+    const infoStmt = db.prepare(`PRAGMA table_info(contacts)`)
+    const existingCols = []
+    while (infoStmt.step()) {
+      existingCols.push(infoStmt.getAsObject().name)
+    }
+    infoStmt.free()
+    if (!existingCols.includes('type')) {
+      db.run('ALTER TABLE contacts ADD COLUMN type INTEGER DEFAULT 0')
+      // 根据 remark 字段迁移已有数据的类型
+      db.run("UPDATE contacts SET type = 1 WHERE remark = '委托单位'")
+      db.run("UPDATE contacts SET type = 2 WHERE remark = '地方文保所' OR remark = '地方文保部门'")
+      db.run("UPDATE contacts SET type = 3 WHERE remark = '项目领队' OR remark = '第三方单位'")
+      db.run("UPDATE contacts SET type = 4 WHERE remark = '建设单位'")
+    }
+  } catch (e) {}
+
   // 增加软删除字段
   const softDeleteColumns = [
     { name: 'is_deleted', sql: 'ALTER TABLE projects ADD COLUMN is_deleted INTEGER DEFAULT 0' },
@@ -279,9 +495,59 @@ async function initDatabase() {
     }
   })
 
+  // 增加用户表扩展字段
+  const userColumns = [
+    { name: 'phone', sql: 'ALTER TABLE users ADD COLUMN phone TEXT' },
+    { name: 'email', sql: 'ALTER TABLE users ADD COLUMN email TEXT' },
+    { name: 'status', sql: 'ALTER TABLE users ADD COLUMN status INTEGER DEFAULT 1' }
+  ]
+  userColumns.forEach(col => {
+    try {
+      const infoStmt = db.prepare(`PRAGMA table_info(users)`)
+      const existingCols = []
+      while (infoStmt.step()) {
+        existingCols.push(infoStmt.getAsObject().name)
+      }
+      infoStmt.free()
+      if (!existingCols.includes(col.name)) {
+        db.run(col.sql)
+      }
+    } catch (e) {
+      // 列已存在，忽略
+    }
+  })
+
   saveDatabase()
   console.log('Database initialized')
 }
+
+// ============ 项目红线边界表 ============
+try {
+  const infoStmt = db.prepare(`PRAGMA table_info(project_boundaries)`)
+  const existingCols = []
+  while (infoStmt.step()) {
+    existingCols.push(infoStmt.getAsObject().name)
+  }
+  infoStmt.free()
+  if (!existingCols.includes('id')) {
+    db.run(`
+      CREATE TABLE IF NOT EXISTS project_boundaries (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        file_name TEXT,
+        geometry_json TEXT,
+        centroid_lat REAL,
+        centroid_lon REAL,
+        bounds TEXT,
+        color TEXT DEFAULT '#3388ff',
+        created_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+      )
+    `)
+    saveDatabase()
+    console.log('project_boundaries 表已创建')
+  }
+  } catch (e) {}
 
 function saveDatabase() {
   if (db) {
@@ -330,7 +596,7 @@ app.get('/api/events/types', (req, res) => {
 
 app.get('/api/projects', (req, res) => {
   try {
-    const { page = 1, pageSize = 20, keyword, includeArchived, status, type, entrustingUnit, personnel, location, commissionStartTime, commissionEndTime, sortField, sortOrder } = req.query
+    const { page = 1, pageSize = 20, keyword, includeArchived, status, type, entrustingUnit, personnel, location, commissionStartTime, commissionEndTime, events, sortField, sortOrder } = req.query
     let sql = 'SELECT * FROM projects WHERE 1=1'
     const params = []
 
@@ -361,11 +627,12 @@ app.get('/api/projects', (req, res) => {
       params.push(`%${personnel}%`)
     }
     if (location) {
-      // location 可以是逗号分隔的多个区域名
+      // location 可以是逗号分隔的多个区域名，如"金华市,义乌市"表示义乌市
       const locs = location.split(',').filter(Boolean)
       if (locs.length > 0) {
+        // 用 AND 关系，确保匹配精确的省市区层级
         const locConditions = locs.map(() => '(province LIKE ? OR city LIKE ? OR district LIKE ? OR address LIKE ?)')
-        sql += ` AND (${locConditions.join(' OR ')})`
+        sql += ` AND (${locConditions.join(' AND ')})`
         locs.forEach(loc => {
           params.push(`%${loc}%`, `%${loc}%`, `%${loc}%`, `%${loc}%`)
         })
@@ -379,20 +646,29 @@ app.get('/api/projects', (req, res) => {
       sql += ' AND commission_time <= ?'
       params.push(commissionEndTime)
     }
+    if (events) {
+      // events 为逗号分隔的事件类型名称，筛选最新事件为指定类型的项目
+      const eventList = events.split(',').filter(Boolean)
+      if (eventList.length > 0) {
+        const placeholders = eventList.map(() => '?').join(',')
+        sql += ` AND id IN (SELECT e1.project_id FROM events e1 WHERE e1.id = (SELECT e2.id FROM events e2 WHERE e2.project_id = e1.project_id ORDER BY e2.create_time DESC LIMIT 1) AND e1.event IN (${placeholders}))`
+        params.push(...eventList)
+      }
+    }
 
-    // 排序
-    const allowedSortFields = { commissionTime: 'commission_time', createdAt: 'created_at', name: 'name', area: 'area', processPhase: 'process_phase', urgency: 'urgency' }
-    const sortCol = allowedSortFields[sortField] || 'created_at'
-    const sortDir = sortOrder === 'ascending' ? 'ASC' : sortOrder === 'descending' ? 'DESC' : 'DESC'
-    sql += ` ORDER BY ${sortCol} ${sortDir}`
-
-    // 计算总数
+    // 计算总数（在排序之前）
     let countSql = sql.replace('SELECT *', 'SELECT COUNT(*) as total')
     const countStmt = db.prepare(countSql)
     if (params.length > 0) countStmt.bind(params)
     countStmt.step()
     const count = countStmt.getAsObject().total
     countStmt.free()
+
+    // 排序
+    const allowedSortFields = { commissionTime: 'commission_time', formatCommissionTime: 'commission_time', createdAt: 'created_at', name: 'name', area: 'area', processPhase: 'process_phase', urgency: 'urgency', type: 'type' }
+    const sortCol = allowedSortFields[sortField] || 'created_at'
+    const sortDir = sortOrder === 'ascending' ? 'ASC' : sortOrder === 'descending' ? 'DESC' : 'DESC'
+    sql += ` ORDER BY ${sortCol} ${sortDir}`
 
     sql += ' LIMIT ? OFFSET ?'
     const offset = (parseInt(page) - 1) * parseInt(pageSize)
@@ -407,7 +683,8 @@ app.get('/api/projects', (req, res) => {
     }
     stmt.free()
 
-    res.json({ code: 200, message: 'success', data: { records: projects, total: count, page: parseInt(page), pageSize: parseInt(pageSize) } })
+    const pages = Math.ceil(count / parseInt(pageSize))
+    res.json({ code: 200, message: 'success', data: { records: projects, total: count, page: parseInt(page), pageSize: parseInt(pageSize), pages } })
   } catch (error) {
     console.error('Error:', error)
     res.status(500).json({ code: 500, message: '获取项目列表失败' })
@@ -448,10 +725,14 @@ app.get('/api/projects/export', (req, res) => {
       '所在区域': p.formatRegion,
       '详细地址': p.address,
       '面积(平方米)': p.area,
-      '委托单位': p.entrustingUnit,
-      '地方文保所': p.localHeritageOffice,
-      '建设单位': p.constructionUnit,
-      '项目领队': p.teamLeader,
+      '委托单位联系人': p.entrustingContactName || p.entrustingUnit || '',
+      '委托单位联系人电话': p.entrustingContactPhone || '',
+      '地方文保所联系人': p.localHeritageContactName || p.localHeritageOffice || '',
+      '地方文保所联系人电话': p.localHeritageContactPhone || '',
+      '建设单位联系人': p.constructionContactName || p.constructionUnit || '',
+      '建设单位联系人电话': p.constructionContactPhone || '',
+      '领队联系人': p.teamLeaderContactName || p.teamLeader || '',
+      '领队联系人电话': p.teamLeaderContactPhone || '',
       '项目状态': p.status ? '正常' : '异常',
       '紧急程度': p.urgency === 3 ? '紧急' : p.urgency === 2 ? '中等' : '普通'
     }))
@@ -512,7 +793,7 @@ app.get('/api/projects/archived', (req, res) => {
 
 app.get('/api/projects/:id', (req, res) => {
   try {
-    const stmt = db.prepare('SELECT * FROM projects WHERE id = ?')
+    const stmt = db.prepare('SELECT * FROM projects WHERE id = ? AND is_deleted = 0')
     stmt.bind([req.params.id])
     if (stmt.step()) {
       const project = toProjectRow(stmt.getAsObject())
@@ -531,13 +812,13 @@ app.get('/api/projects/:id', (req, res) => {
 app.post('/api/projects', (req, res) => {
   try {
     const id = generateId()
-    const { name, type, typeName, commissionTime, province, city, district, address, area, remark, entrustingUnit, localHeritageOffice, constructionUnit, teamLeader, businessProgress, constructionProgress, status = 1, urgency = 1, processPhase = 1 } = req.body
+    const { name, type, typeName, commissionTime, province, city, district, address, area, remark, entrustingUnit, localHeritageOffice, constructionUnit, teamLeader, businessProgress, constructionProgress, status = 1, urgency = 1, processPhase = 1, entrustingContactId, entrustingContactName, entrustingContactPhone, localHeritageContactId, localHeritageContactName, localHeritageContactPhone, constructionContactId, constructionContactName, constructionContactPhone, teamLeaderContactId, teamLeaderContactName, teamLeaderContactPhone } = req.body
 
     // Convert undefined to null for sql.js binding
     const safeVal = (v) => (v === undefined ? null : v)
 
-    const sql = `INSERT INTO projects (id, name, type, type_name, commission_time, province, city, district, address, area, remark, status, urgency, process_phase, entrusting_unit, local_heritage_office, construction_unit, team_leader, business_progress, construction_progress)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    const sql = `INSERT INTO projects (id, name, type, type_name, commission_time, province, city, district, address, area, remark, status, urgency, process_phase, entrusting_unit, local_heritage_office, construction_unit, team_leader, business_progress, construction_progress, entrusting_contact_id, entrusting_contact_name, entrusting_contact_phone, local_heritage_contact_id, local_heritage_contact_name, local_heritage_contact_phone, construction_contact_id, construction_contact_name, construction_contact_phone, team_leader_contact_id, team_leader_contact_name, team_leader_contact_phone)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
     const params = [
       id,
@@ -559,10 +840,48 @@ app.post('/api/projects', (req, res) => {
       safeVal(constructionUnit),
       safeVal(teamLeader),
       businessProgress ? JSON.stringify(businessProgress) : null,
-      constructionProgress ? JSON.stringify(constructionProgress) : null
+      constructionProgress ? JSON.stringify(constructionProgress) : null,
+      safeVal(entrustingContactId),
+      safeVal(entrustingContactName),
+      safeVal(entrustingContactPhone),
+      safeVal(localHeritageContactId),
+      safeVal(localHeritageContactName),
+      safeVal(localHeritageContactPhone),
+      safeVal(constructionContactId),
+      safeVal(constructionContactName),
+      safeVal(constructionContactPhone),
+      safeVal(teamLeaderContactId),
+      safeVal(teamLeaderContactName),
+      safeVal(teamLeaderContactPhone)
     ]
 
     db.run(sql, params)
+
+    // 同步联系人到通讯录
+    const syncContact = (contactName, contactPhone, type) => {
+      if (!contactName) return null
+      const newId = generateId()
+      db.run('INSERT INTO contacts (id, name, phone, type) VALUES (?, ?, ?, ?)', [newId, contactName, contactPhone || null, type])
+      return newId
+    }
+
+    const contactTypes = [
+      { nameKey: 'entrustingContactName', phoneKey: 'entrustingContactPhone', idCol: 'entrusting_contact_id', type: 1 },
+      { nameKey: 'localHeritageContactName', phoneKey: 'localHeritageContactPhone', idCol: 'local_heritage_contact_id', type: 2 },
+      { nameKey: 'constructionContactName', phoneKey: 'constructionContactPhone', idCol: 'construction_contact_id', type: 4 },
+      { nameKey: 'teamLeaderContactName', phoneKey: 'teamLeaderContactPhone', idCol: 'team_leader_contact_id', type: 3 }
+    ]
+
+    for (const ct of contactTypes) {
+      const contactName = req.body[ct.nameKey]
+      if (contactName) {
+        const contactId = syncContact(contactName, req.body[ct.phoneKey], ct.type)
+        if (contactId) {
+          db.run(`UPDATE projects SET ${ct.idCol} = ? WHERE id = ?`, [contactId, id])
+        }
+      }
+    }
+
     saveDatabase()
     res.json({ code: 200, message: '创建成功', data: { projectId: id } })
   } catch (error) {
@@ -573,13 +892,94 @@ app.post('/api/projects', (req, res) => {
 
 app.put('/api/projects/:id', (req, res) => {
   try {
-    const { name, type, typeName, commissionTime, province, city, district, address, area, remark, status, urgency, processPhase, entrustingUnit, localHeritageOffice, constructionUnit, teamLeader, businessProgress, constructionProgress, contractSignTime, surveyStartTime, constructionStartTime, reportSubmitTime, archiveTime } = req.body
+    const fieldMap = {
+      name: 'name', type: 'type', typeName: 'type_name', commissionTime: 'commission_time',
+      startTime: 'start_time', endTime: 'end_time', province: 'province', city: 'city',
+      district: 'district', address: 'address', area: 'area', remark: 'remark',
+      urgency: 'urgency', processPhase: 'process_phase', entrustingUnit: 'entrusting_unit',
+      localHeritageOffice: 'local_heritage_office', constructionUnit: 'construction_unit',
+      teamLeader: 'team_leader', contractSignTime: 'contract_sign_time',
+      surveyStartTime: 'survey_start_time', constructionStartTime: 'construction_start_time',
+      reportSubmitTime: 'report_submit_time', archiveTime: 'archive_time',
+      projectDispatchTime: 'project_dispatch_time', projectCompletionTime: 'project_completion_time',
+      projectAcceptanceTime: 'project_acceptance_time', approvalTime: 'approval_time',
+      invoiceTime: 'invoice_time',
+      entrustingContactId: 'entrusting_contact_id', entrustingContactName: 'entrusting_contact_name', entrustingContactPhone: 'entrusting_contact_phone',
+      localHeritageContactId: 'local_heritage_contact_id', localHeritageContactName: 'local_heritage_contact_name', localHeritageContactPhone: 'local_heritage_contact_phone',
+      constructionContactId: 'construction_contact_id', constructionContactName: 'construction_contact_name', constructionContactPhone: 'construction_contact_phone',
+      teamLeaderContactId: 'team_leader_contact_id', teamLeaderContactName: 'team_leader_contact_name', teamLeaderContactPhone: 'team_leader_contact_phone'
+    }
 
-    const sql = `UPDATE projects SET name = ?, type = ?, type_name = ?, commission_time = ?, province = ?, city = ?, district = ?, address = ?, area = ?, remark = ?, status = ?, urgency = ?, process_phase = ?, entrusting_unit = ?, local_heritage_office = ?, construction_unit = ?, team_leader = ?, business_progress = ?, construction_progress = ?, contract_sign_time = ?, survey_start_time = ?, construction_start_time = ?, report_submit_time = ?, archive_time = ?, updated_at = datetime('now') WHERE id = ?`
+    const fields = []
+    const params = []
 
-    const params = [name, type, typeName, commissionTime, province, city, district, address, area, remark, status, urgency, processPhase, entrustingUnit, localHeritageOffice, constructionUnit, teamLeader, businessProgress ? JSON.stringify(businessProgress) : null, constructionProgress ? JSON.stringify(constructionProgress) : null, contractSignTime || null, surveyStartTime || null, constructionStartTime || null, reportSubmitTime || null, archiveTime || null, req.params.id]
+    // 常规字段
+    for (const [key, col] of Object.entries(fieldMap)) {
+      if (req.body[key] !== undefined) {
+        fields.push(`${col} = ?`)
+        params.push(req.body[key] || null)
+      }
+    }
 
+    // status 字段（boolean → integer）
+    if (req.body.status !== undefined) {
+      fields.push('status = ?')
+      params.push(req.body.status ? 1 : 0)
+    }
+
+    // JSON 字段
+    if (req.body.businessProgress !== undefined) {
+      fields.push('business_progress = ?')
+      params.push(req.body.businessProgress ? JSON.stringify(req.body.businessProgress) : null)
+    }
+    if (req.body.constructionProgress !== undefined) {
+      fields.push('construction_progress = ?')
+      params.push(req.body.constructionProgress ? JSON.stringify(req.body.constructionProgress) : null)
+    }
+
+    if (fields.length === 0) {
+      return res.json({ code: 200, message: '无需更新' })
+    }
+
+    fields.push("updated_at = datetime('now')")
+    params.push(req.params.id)
+
+    const sql = `UPDATE projects SET ${fields.join(', ')} WHERE id = ?`
     db.run(sql, params)
+
+    // 同步联系人到通讯录
+    const syncContact = (contactId, contactName, contactPhone, type) => {
+      if (!contactName && !contactPhone) return null
+      if (contactId) {
+        // 更新已有通讯录记录
+        db.run('UPDATE contacts SET name = COALESCE(?, name), phone = COALESCE(?, phone) WHERE id = ?', [contactName || null, contactPhone || null, contactId])
+        return contactId
+      } else if (contactName) {
+        // 新建通讯录记录
+        const newId = generateId()
+        db.run('INSERT INTO contacts (id, name, phone, type) VALUES (?, ?, ?, ?)', [newId, contactName, contactPhone || null, type])
+        return newId
+      }
+      return null
+    }
+
+    const contactTypes = [
+      { idKey: 'entrustingContactId', nameKey: 'entrustingContactName', phoneKey: 'entrustingContactPhone', idCol: 'entrusting_contact_id', type: 1 },
+      { idKey: 'localHeritageContactId', nameKey: 'localHeritageContactName', phoneKey: 'localHeritageContactPhone', idCol: 'local_heritage_contact_id', type: 2 },
+      { idKey: 'constructionContactId', nameKey: 'constructionContactName', phoneKey: 'constructionContactPhone', idCol: 'construction_contact_id', type: 4 },
+      { idKey: 'teamLeaderContactId', nameKey: 'teamLeaderContactName', phoneKey: 'teamLeaderContactPhone', idCol: 'team_leader_contact_id', type: 3 }
+    ]
+
+    for (const ct of contactTypes) {
+      if (req.body[ct.nameKey] !== undefined || req.body[ct.phoneKey] !== undefined) {
+        const newId = syncContact(req.body[ct.idKey], req.body[ct.nameKey], req.body[ct.phoneKey], ct.type)
+        if (newId && !req.body[ct.idKey]) {
+          // 回填 contact_id 到项目
+          db.run(`UPDATE projects SET ${ct.idCol} = ? WHERE id = ?`, [newId, req.params.id])
+        }
+      }
+    }
+
     saveDatabase()
     res.json({ code: 200, message: '更新成功' })
   } catch (error) {
@@ -603,12 +1003,83 @@ app.delete('/api/projects/:id', (req, res) => {
 app.get('/api/projects/statistics/summary', (req, res) => {
   try {
     let total = 0, normal = 0
-    let stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0')
+    let stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0)')
     stmt.step(); total = stmt.getAsObject().count; stmt.free()
-    stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0 AND status = 1')
+    stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) AND status = 1')
     stmt.step(); normal = stmt.getAsObject().count; stmt.free()
-    res.json({ code: 200, message: 'success', data: { total, normal, abnormal: total - normal } })
+
+    // 按阶段统计（用 GROUP BY 代替 N+1 查询）
+    const phaseStats = []
+    const phaseNames = { 1: '合同签订', 2: '现场踏勘', 3: '进场勘探', 4: '报告审核', 5: '结款归档' }
+    const phaseColors = { 1: '#2D5B99', 2: '#3A7D44', 3: '#D97706', 4: '#7C3AED', 5: '#10B981' }
+    stmt = db.prepare('SELECT process_phase, COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) AND process_phase BETWEEN 1 AND 5 GROUP BY process_phase ORDER BY process_phase')
+    while (stmt.step()) {
+      const row = stmt.getAsObject()
+      const phase = row.process_phase
+      phaseStats.push({ name: phaseNames[phase] || '未知', count: row.count, color: phaseColors[phase] || '#999999' })
+    }
+    stmt.free()
+    // 确保所有阶段都有数据
+    for (let i = 1; i <= 5; i++) {
+      if (!phaseStats.find(p => p.name === phaseNames[i])) {
+        phaseStats.push({ name: phaseNames[i], count: 0, color: phaseColors[i] })
+      }
+    }
+
+    // 总面积和已勘探面积
+    let totalArea = 0, exploredArea = 0
+    stmt = db.prepare('SELECT SUM(area) as total FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0)')
+    stmt.step()
+    totalArea = stmt.getAsObject().total || 0
+    stmt.free()
+
+    // 总金额和已收款（从 business_progress JSON 中聚合）
+    let totalAmount = 0, receivedAmount = 0
+    stmt = db.prepare('SELECT business_progress FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) AND business_progress IS NOT NULL')
+    while (stmt.step()) {
+      try {
+        const bp = JSON.parse(stmt.getAsObject().business_progress)
+        totalAmount += bp.totalAmount || 0
+        receivedAmount += bp.receivedAmount || 0
+      } catch (e) {}
+    }
+    stmt.free()
+
+    // 今日新增
+    const today = dayjs().format('YYYY-MM-DD')
+    let todayNew = 0
+    stmt = db.prepare("SELECT COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) AND DATE(created_at) = ?")
+    stmt.bind([today])
+    stmt.step()
+    todayNew = stmt.getAsObject().count
+    stmt.free()
+
+    // 近7天到期项目
+    const sevenDaysLater = dayjs().add(7, 'day').format('YYYY-MM-DD HH:mm:ss')
+    const now = dayjs().format('YYYY-MM-DD HH:mm:ss')
+    let expiringCount = 0
+    stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) AND end_time IS NOT NULL AND end_time > ? AND end_time <= ?')
+    stmt.bind([now, sevenDaysLater])
+    stmt.step()
+    expiringCount = stmt.getAsObject().count
+    stmt.free()
+
+    res.json({
+      code: 200,
+      message: 'success',
+      data: {
+        total, normal, abnormal: total - normal,
+        phaseStats,
+        totalArea: Math.round(totalArea * 100) / 100,
+        exploredArea: Math.round(exploredArea * 100) / 100,
+        totalAmount,
+        receivedAmount,
+        todayNew,
+        expiringCount
+      }
+    })
   } catch (error) {
+    console.error('Error:', error)
     res.status(500).json({ code: 500, message: '获取统计数据失败' })
   }
 })
@@ -633,10 +1104,14 @@ app.get('/api/project/template', (req, res) => {
       { header: '项目地址', key: 'address', width: 30 },
       { header: '面积(平方米)', key: 'area', width: 15 },
       { header: '备注', key: 'remark', width: 40 },
-      { header: '委托单位', key: 'entrustingUnit', width: 30 },
-      { header: '地方文保所', key: 'localHeritageOffice', width: 30 },
-      { header: '建设单位', key: 'constructionUnit', width: 30 },
-      { header: '项目领队', key: 'teamLeader', width: 15 },
+      { header: '委托单位联系人', key: 'entrustingContactName', width: 20 },
+      { header: '委托单位联系人电话', key: 'entrustingContactPhone', width: 15 },
+      { header: '地方文保所联系人', key: 'localHeritageContactName', width: 20 },
+      { header: '地方文保所联系人电话', key: 'localHeritageContactPhone', width: 15 },
+      { header: '建设单位联系人', key: 'constructionContactName', width: 20 },
+      { header: '建设单位联系人电话', key: 'constructionContactPhone', width: 15 },
+      { header: '领队联系人', key: 'teamLeaderContactName', width: 15 },
+      { header: '领队联系人电话', key: 'teamLeaderContactPhone', width: 15 },
       { header: '紧急程度', key: 'urgency', width: 10 },
       { header: '所处阶段', key: 'processPhase', width: 10 },
       { header: '总金额', key: 'totalAmount', width: 15 },
@@ -658,10 +1133,14 @@ app.get('/api/project/template', (req, res) => {
         address: '良渚街道梦栖小镇',
         area: 19297.5,
         remark: '涉及文化遗产保护',
-        entrustingUnit: '浙江省文物考古研究所',
-        localHeritageOffice: '杭州市文物局',
-        constructionUnit: '杭州良渚古城资产经营管理有限公司',
-        teamLeader: '张三',
+        entrustingContactName: '张三',
+        entrustingContactPhone: '13800138000',
+        localHeritageContactName: '李四',
+        localHeritageContactPhone: '13900139000',
+        constructionContactName: '王五',
+        constructionContactPhone: '13700137000',
+        teamLeaderContactName: '赵六',
+        teamLeaderContactPhone: '13600136000',
         urgency: '1',
         processPhase: '3',
         totalAmount: 50000,
@@ -685,15 +1164,19 @@ app.get('/api/project/template', (req, res) => {
     worksheet['I1'] = { t: 's', v: '项目地址' }
     worksheet['J1'] = { t: 's', v: '面积(平方米)' }
     worksheet['K1'] = { t: 's', v: '备注' }
-    worksheet['L1'] = { t: 's', v: '委托单位' }
-    worksheet['M1'] = { t: 's', v: '地方文保所' }
-    worksheet['N1'] = { t: 's', v: '建设单位' }
-    worksheet['O1'] = { t: 's', v: '项目领队' }
-    worksheet['P1'] = { t: 's', v: '紧急程度' }
-    worksheet['Q1'] = { t: 's', v: '所处阶段' }
-    worksheet['R1'] = { t: 's', v: '总金额' }
-    worksheet['S1'] = { t: 's', v: '已收款' }
-    worksheet['T1'] = { t: 's', v: '收款进度' }
+    worksheet['L1'] = { t: 's', v: '委托单位联系人' }
+    worksheet['M1'] = { t: 's', v: '委托单位联系人电话' }
+    worksheet['N1'] = { t: 's', v: '地方文保所联系人' }
+    worksheet['O1'] = { t: 's', v: '地方文保所联系人电话' }
+    worksheet['P1'] = { t: 's', v: '建设单位联系人' }
+    worksheet['Q1'] = { t: 's', v: '建设单位联系人电话' }
+    worksheet['R1'] = { t: 's', v: '领队联系人' }
+    worksheet['S1'] = { t: 's', v: '领队联系人电话' }
+    worksheet['T1'] = { t: 's', v: '紧急程度' }
+    worksheet['U1'] = { t: 's', v: '所处阶段' }
+    worksheet['V1'] = { t: 's', v: '总金额' }
+    worksheet['W1'] = { t: 's', v: '已收款' }
+    worksheet['X1'] = { t: 's', v: '收款进度' }
 
     // 设置列宽
     const colWidths = headers.map(h => ({ wch: h.width }))
@@ -780,8 +1263,30 @@ app.post('/api/project/import', upload.single('file'), (req, res) => {
           exploredArea: 0
         }
 
-        const sql = `INSERT INTO projects (id, name, type, type_name, commission_time, start_time, end_time, province, city, district, address, area, remark, status, urgency, process_phase, entrusting_unit, local_heritage_office, construction_unit, team_leader, business_progress, construction_progress)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        const entrustingName = row['委托单位联系人'] || row['委托单位'] || ''
+        const entrustingPhone = row['委托单位联系人电话'] || ''
+        const heritageName = row['地方文保所联系人'] || row['地方文保所'] || ''
+        const heritagePhone = row['地方文保所联系人电话'] || ''
+        const constructionName = row['建设单位联系人'] || row['建设单位'] || ''
+        const constructionPhone = row['建设单位联系人电话'] || ''
+        const leaderName = row['领队联系人'] || row['项目领队'] || ''
+        const leaderPhone = row['领队联系人电话'] || ''
+
+        // 自动创建通讯录记录
+        const createContact = (name, phone, type) => {
+          if (!name) return null
+          const contactId = generateId()
+          db.run('INSERT INTO contacts (id, name, phone, type) VALUES (?, ?, ?, ?)', [contactId, name, phone || null, type])
+          return contactId
+        }
+
+        const entrustingContactId = createContact(entrustingName, entrustingPhone, 1)
+        const heritageContactId = createContact(heritageName, heritagePhone, 2)
+        const constructionContactId = createContact(constructionName, constructionPhone, 4)
+        const leaderContactId = createContact(leaderName, leaderPhone, 3)
+
+        const sql = `INSERT INTO projects (id, name, type, type_name, commission_time, start_time, end_time, province, city, district, address, area, remark, status, urgency, process_phase, entrusting_unit, local_heritage_office, construction_unit, team_leader, business_progress, construction_progress, entrusting_contact_id, entrusting_contact_name, entrusting_contact_phone, local_heritage_contact_id, local_heritage_contact_name, local_heritage_contact_phone, construction_contact_id, construction_contact_name, construction_contact_phone, team_leader_contact_id, team_leader_contact_name, team_leader_contact_phone)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
         const params = [
           id,
@@ -800,12 +1305,24 @@ app.post('/api/project/import', upload.single('file'), (req, res) => {
           1,
           parseInt(row['紧急程度']) || 1,
           parseInt(row['所处阶段']) || 1,
-          row['委托单位'] || '',
-          row['地方文保所'] || '',
-          row['建设单位'] || '',
-          row['项目领队'] || '',
+          entrustingName,
+          heritageName,
+          constructionName,
+          leaderName,
           JSON.stringify(businessProgress),
-          JSON.stringify(constructionProgress)
+          JSON.stringify(constructionProgress),
+          entrustingContactId,
+          entrustingName,
+          entrustingPhone || null,
+          heritageContactId,
+          heritageName,
+          heritagePhone || null,
+          constructionContactId,
+          constructionName,
+          constructionPhone || null,
+          leaderContactId,
+          leaderName,
+          leaderPhone || null
         ]
 
         db.run(sql, params)
@@ -975,9 +1492,18 @@ app.delete('/api/attachments/:id', (req, res) => {
     const stmt = db.prepare('SELECT file_path FROM attachments WHERE id = ?')
     stmt.bind([req.params.id])
     if (stmt.step()) {
-      const path = stmt.getAsObject().file_path
+      const row = stmt.getAsObject()
       stmt.free()
-      if (path && fs.existsSync(path)) fs.unlinkSync(path)
+      let filePath = row.file_path
+      // 路径遍历防护：确保文件在uploads目录下
+      if (filePath) {
+        const uploadsDir = path.join(__dirname, '../uploads')
+        const resolvedPath = path.resolve(filePath)
+        if (!resolvedPath.startsWith(path.resolve(uploadsDir))) {
+          return res.status(400).json({ code: 400, message: '无效的文件路径' })
+        }
+        if (fs.existsSync(resolvedPath)) fs.unlinkSync(resolvedPath)
+      }
     } else stmt.free()
 
     db.run('DELETE FROM attachments WHERE id = ?', [req.params.id])
@@ -997,7 +1523,19 @@ app.get('/api/attachments/:id/download', (req, res) => {
     if (stmt.step()) {
       const filePath = stmt.getAsObject().file_path
       stmt.free()
-      res.download(filePath)
+      // 路径遍历防护
+      if (filePath) {
+        const uploadsDir = path.join(__dirname, '../uploads')
+        const resolvedPath = path.resolve(filePath)
+        if (!resolvedPath.startsWith(path.resolve(uploadsDir))) {
+          return res.status(400).json({ code: 400, message: '无效的文件路径' })
+        }
+        if (!fs.existsSync(resolvedPath)) {
+          return res.status(404).json({ code: 404, message: '文件不存在' })
+        }
+        return res.download(resolvedPath)
+      }
+      res.status(404).json({ code: 404, message: '附件不存在' })
     } else {
       stmt.free()
       res.status(404).json({ code: 404, message: '附件不存在' })
@@ -1191,20 +1729,43 @@ app.post('/api/projects/:projectId/events', (req, res) => {
 // 获取通讯录列表
 app.get('/api/address-book', (req, res) => {
   try {
-    const { keyword } = req.query
+    const { keyword, type } = req.query
     let sql = 'SELECT * FROM contacts WHERE 1=1'
     const params = []
     if (keyword) {
       sql += ' AND (name LIKE ? OR unit LIKE ?)'
       params.push(`%${keyword}%`, `%${keyword}%`)
     }
+    if (type) {
+      sql += ' AND type = ?'
+      params.push(parseInt(type))
+    }
+
+    // 查询总数
+    const countSql = 'SELECT COUNT(*) as total FROM contacts WHERE 1=1' + (keyword ? ' AND (name LIKE ? OR unit LIKE ?)' : '') + (type ? ' AND type = ?' : '')
+    const countParams = []
+    if (keyword) countParams.push(`%${keyword}%`, `%${keyword}%`)
+    if (type) countParams.push(parseInt(type))
+    const countStmt = db.prepare(countSql)
+    if (countParams.length > 0) countStmt.bind(countParams)
+    countStmt.step()
+    const total = countStmt.getAsObject().total
+    countStmt.free()
+
     sql += ' ORDER BY created_at DESC'
+
+    // 分页（默认50条，最多200）
+    const pageSize = Math.min(parseInt(req.query.pageSize) || 50, 200)
+    const page = parseInt(req.query.page) || 1
+    sql += ' LIMIT ? OFFSET ?'
+    params.push(pageSize, (page - 1) * pageSize)
+
     const stmt = db.prepare(sql)
     if (params.length > 0) stmt.bind(params)
     const contacts = []
     while (stmt.step()) contacts.push(stmt.getAsObject())
     stmt.free()
-    res.json({ code: 200, message: 'success', data: contacts })
+    res.json({ code: 200, message: 'success', data: { records: contacts, total, page, pageSize } })
   } catch (error) {
     res.status(500).json({ code: 500, message: '获取通讯录失败' })
   }
@@ -1214,9 +1775,9 @@ app.get('/api/address-book', (req, res) => {
 app.post('/api/address-book', (req, res) => {
   try {
     const id = generateId()
-    const { name, unit, position, phone, email, remark } = req.body
-    db.run(`INSERT INTO contacts (id, name, unit, position, phone, email, remark) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, name, unit, position, phone, email, remark])
+    const { name, unit, position, phone, email, remark, type } = req.body
+    db.run(`INSERT INTO contacts (id, name, unit, position, phone, email, remark, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, name, unit, position, phone, email, remark, type || 0])
     saveDatabase()
     res.json({ code: 200, message: '添加成功', data: { id } })
   } catch (error) {
@@ -1227,13 +1788,14 @@ app.post('/api/address-book', (req, res) => {
 // 更新联系人
 app.put('/api/address-book/:id', (req, res) => {
   try {
-    const { name, unit, position, phone, email, remark } = req.body
-    db.run(`UPDATE contacts SET name = ?, unit = ?, position = ?, phone = ?, email = ?, remark = ? WHERE id = ?`,
-      [name, unit, position, phone, email, remark, req.params.id])
+    const { name, unit, position, phone, email, remark, type } = req.body
+    const params = [name || null, unit || null, position || null, phone || null, email || null, remark || null, type != null ? type : 0, req.params.id]
+    db.run(`UPDATE contacts SET name = ?, unit = ?, position = ?, phone = ?, email = ?, remark = ?, type = ? WHERE id = ?`, params)
     saveDatabase()
     res.json({ code: 200, message: '更新成功' })
   } catch (error) {
-    res.status(500).json({ code: 500, message: '更新失败' })
+    console.error('更新联系人失败:', error)
+    res.status(500).json({ code: 500, message: '更新失败: ' + error.message })
   }
 })
 
@@ -1250,40 +1812,252 @@ app.delete('/api/address-book/:id', (req, res) => {
 
 // ============ 用户API ============
 
-app.get('/api/users', (req, res) => {
+app.get('/api/users', requireAdmin, (req, res) => {
   try {
-    const stmt = db.prepare('SELECT id, username, name, role, created_at FROM users')
+    const { page = 1, pageSize = 20, keyword, role, status } = req.query
+    let sql = 'SELECT * FROM users WHERE 1=1'
+    const params = []
+
+    if (keyword) {
+      sql += ' AND (username LIKE ? OR name LIKE ? OR phone LIKE ?)'
+      params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`)
+    }
+    if (role && role !== 'ALL') {
+      sql += ' AND role = ?'
+      params.push(role)
+    }
+    if (status && status !== 'ALL') {
+      sql += ' AND status = ?'
+      params.push(status === 'true' ? 1 : 0)
+    }
+
+    // 计算总数
+    const countSql = sql.replace('SELECT *', 'SELECT COUNT(*) as total')
+    const countStmt = db.prepare(countSql)
+    if (params.length > 0) countStmt.bind(params)
+    countStmt.step()
+    const total = countStmt.getAsObject().total
+    countStmt.free()
+
+    // 分页
+    const offset = (parseInt(page) - 1) * parseInt(pageSize)
+    sql += ' ORDER BY created_at DESC LIMIT ? OFFSET ?'
+    params.push(parseInt(pageSize), offset)
+
+    const stmt = db.prepare(sql)
+    if (params.length > 0) stmt.bind(params)
     const users = []
     while (stmt.step()) {
       const u = stmt.getAsObject()
-      users.push({ id: u.id, username: u.username, name: u.name, role: u.role, createdAt: u.created_at })
+      users.push({
+        id: u.id,
+        username: u.username,
+        name: u.name,
+        phone: u.phone || '',
+        email: u.email || '',
+        role: u.role,
+        roleName: u.role === 'ADMIN' ? '系统管理员' : '普通用户',
+        status: u.status === 1,
+        createdAt: u.created_at
+      })
     }
     stmt.free()
-    res.json({ code: 200, message: 'success', data: users })
+
+    const pages = Math.ceil(total / parseInt(pageSize))
+    res.json({
+      code: 200,
+      message: 'success',
+      data: { records: users, total, pages, page: parseInt(page), pageSize: parseInt(pageSize) }
+    })
   } catch (error) {
+    console.error('获取用户列表失败:', error)
     res.status(500).json({ code: 500, message: '获取用户列表失败' })
+  }
+})
+
+app.post('/api/users', requireAdmin, (req, res) => {
+  try {
+    const { username, password, name, phone, email, role } = req.body
+    if (!username || !password || !name) {
+      return res.status(400).json({ code: 400, message: '用户名、密码和姓名为必填项' })
+    }
+
+    // 检查用户名是否已存在
+    const checkStmt = db.prepare('SELECT id FROM users WHERE username = ?')
+    checkStmt.bind([username])
+    if (checkStmt.step()) {
+      checkStmt.free()
+      return res.status(400).json({ code: 400, message: '用户名已存在' })
+    }
+    checkStmt.free()
+
+    const id = generateId()
+    const hashedPassword = hashPassword(password)
+    db.run(
+      'INSERT INTO users (id, username, password, name, phone, email, role, status) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
+      [id, username, hashedPassword, name, phone || '', email || '', role || 'USER']
+    )
+    saveDatabase()
+
+    res.json({
+      code: 200,
+      message: '添加成功',
+      data: { id, username, name, phone: phone || '', email: email || '', role: role || 'USER', roleName: role === 'ADMIN' ? '系统管理员' : '普通用户', status: true }
+    })
+  } catch (error) {
+    console.error('创建用户失败:', error)
+    res.status(500).json({ code: 500, message: '添加失败' })
+  }
+})
+
+app.put('/api/users/:id', requireAdmin, (req, res) => {
+  try {
+    const { username, password, name, phone, email, role, status } = req.body
+    const stmt = db.prepare('SELECT * FROM users WHERE id = ?')
+    stmt.bind([req.params.id])
+    if (!stmt.step()) {
+      stmt.free()
+      return res.status(404).json({ code: 404, message: '用户不存在' })
+    }
+    stmt.free()
+
+    const fields = []
+    const params = []
+    if (name !== undefined) { fields.push('name = ?'); params.push(name) }
+    if (phone !== undefined) { fields.push('phone = ?'); params.push(phone) }
+    if (email !== undefined) { fields.push('email = ?'); params.push(email) }
+    if (role !== undefined) { fields.push('role = ?'); params.push(role) }
+    if (status !== undefined) { fields.push('status = ?'); params.push(status ? 1 : 0) }
+    if (password) { fields.push('password = ?'); params.push(password) }
+
+    if (fields.length > 0) {
+      params.push(req.params.id)
+      db.run(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`, params)
+      saveDatabase()
+    }
+
+    res.json({ code: 200, message: '更新成功' })
+  } catch (error) {
+    console.error('更新用户失败:', error)
+    res.status(500).json({ code: 500, message: '更新失败' })
+  }
+})
+
+app.delete('/api/users/:id', requireAdmin, (req, res) => {
+  try {
+    db.run('DELETE FROM users WHERE id = ?', [req.params.id])
+    saveDatabase()
+    res.json({ code: 200, message: '删除成功' })
+  } catch (error) {
+    console.error('删除用户失败:', error)
+    res.status(500).json({ code: 500, message: '删除失败' })
+  }
+})
+
+app.post('/api/users/:id/reset-password', requireAdmin, (req, res) => {
+  try {
+    const newPassword = '123456'
+    const hashedPassword = hashPassword(newPassword)
+    db.run('UPDATE users SET password = ? WHERE id = ?', [hashedPassword, req.params.id])
+    saveDatabase()
+    res.json({ code: 200, message: '密码已重置为 123456', data: { password: newPassword } })
+  } catch (error) {
+    console.error('重置密码失败:', error)
+    res.status(500).json({ code: 500, message: '重置密码失败' })
   }
 })
 
 app.post('/api/auth/login', (req, res) => {
   try {
     const { username, password } = req.body
-    const stmt = db.prepare('SELECT * FROM users WHERE username = ? AND password = ?')
-    stmt.bind([username, password])
+    const stmt = db.prepare('SELECT * FROM users WHERE username = ?')
+    stmt.bind([username])
     if (stmt.step()) {
       const user = stmt.getAsObject()
       stmt.free()
-      res.json({ code: 200, message: '登录成功', data: { token: 'mock_token_' + Date.now(), userInfo: { id: user.id, name: user.name, role: user.role } } })
+      if (user.status === 0) {
+        return res.status(403).json({ code: 403, message: '账号已被禁用' })
+      }
+      // 验证密码（兼容明文和哈希）
+      if (!verifyPassword(password, user.password)) {
+        return res.status(401).json({ code: 401, message: '用户名或密码错误' })
+      }
+      // 生成 access token（2小时）和 refresh token（7天）
+      const userInfo = {
+        id: user.id,
+        username: user.username,
+        name: user.name,
+        phone: user.phone || '',
+        email: user.email || '',
+        role: user.role,
+        roleName: user.role === 'ADMIN' ? '系统管理员' : '普通用户'
+      }
+      const accessToken = generateToken(userInfo, 'access')
+      const refreshToken = generateToken(userInfo, 'refresh')
+
+      // 如果密码是明文，自动升级为哈希存储
+      if (!user.password.includes(':')) {
+        const hashed = hashPassword(password)
+        db.run('UPDATE users SET password = ? WHERE id = ?', [hashed, user.id])
+        saveDatabase()
+      }
+
+      res.json({
+        code: 200,
+        message: '登录成功',
+        data: {
+          token: accessToken,
+          refreshToken: refreshToken,
+          userInfo
+        }
+      })
     } else {
       stmt.free()
       res.status(401).json({ code: 401, message: '用户名或密码错误' })
     }
   } catch (error) {
+    console.error('登录失败:', error)
     res.status(500).json({ code: 500, message: '登录失败' })
   }
 })
 
+// 刷新 token
+app.post('/api/auth/refresh', (req, res) => {
+  try {
+    const { refreshToken } = req.body
+    if (!refreshToken) {
+      return res.status(401).json({ code: 401, message: '缺少 refresh token' })
+    }
+    const result = verifyToken(refreshToken)
+    if (!result.valid) {
+      return res.status(401).json({ code: 401, message: 'refresh token 无效或已过期' })
+    }
+    if (result.payload.type !== 'refresh') {
+      return res.status(401).json({ code: 401, message: 'token 类型错误' })
+    }
+    // 生成新的 access token
+    const { iat, exp, jti, type, ...userInfo } = result.payload
+    const newAccessToken = generateToken(userInfo, 'access')
+    res.json({
+      code: 200,
+      message: '刷新成功',
+      data: { token: newAccessToken }
+    })
+  } catch (error) {
+    console.error('刷新token失败:', error)
+    res.status(500).json({ code: 500, message: '刷新失败' })
+  }
+})
+
 app.post('/api/auth/logout', (req, res) => {
+  try {
+    const authHeader = req.headers.authorization
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      revokeToken(authHeader.substring(7))
+    }
+  } catch (e) {
+    console.error('退出登录失败:', e.message)
+  }
   res.json({ code: 200, message: '登出成功' })
 })
 
@@ -1433,8 +2207,8 @@ app.post('/api/address-book/import', (req, res) => {
     contacts.forEach(c => {
       try {
         const id = generateId()
-        db.run('INSERT INTO contacts (id, name, unit, position, phone, email, remark) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [id, c.name || '', c.unit || '', c.position || '', c.phone || '', c.email || '', c.remark || ''])
+        db.run('INSERT INTO contacts (id, name, unit, position, phone, email, remark, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [id, c.name || '', c.unit || '', c.position || '', c.phone || '', c.email || '', c.remark || '', c.type || 0])
         success++
       } catch (e) {
         failed++
@@ -1527,8 +2301,10 @@ app.post('/api/address-book/import/excel', upload.single('file'), (req, res) => 
           continue
         }
         const id = generateId()
-        db.run('INSERT INTO contacts (id, name, unit, position, phone, email, remark) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [id, name, unit, row['职位'] || '', row['电话'] || '', row['邮箱'] || '', row['备注'] || ''])
+        const typeMap = { '委托单位': 1, '地方文保部门': 2, '第三方单位': 3, '建设单位': 4 }
+        const typeVal = typeMap[row['类型']] || parseInt(row['类型']) || 0
+        db.run('INSERT INTO contacts (id, name, unit, position, phone, email, remark, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [id, name, unit, row['职位'] || '', row['电话'] || '', row['邮箱'] || '', row['备注'] || '', typeVal])
         success++
       } catch (e) {
         failed++
@@ -1553,6 +2329,110 @@ app.post('/api/address-book/import/excel', upload.single('file'), (req, res) => 
   }
 })
 
+// ============ 项目红线边界 API ============
+
+// 获取所有项目的边界
+app.get('/api/project-boundaries', (req, res) => {
+  try {
+    const stmt = db.prepare(`
+      SELECT pb.*, p.name as project_name, p.address, p.area
+      FROM project_boundaries pb
+      LEFT JOIN projects p ON pb.project_id = p.id
+      WHERE pb.geometry_json IS NOT NULL
+    `)
+    const boundaries = []
+    while (stmt.step()) {
+      const row = stmt.getAsObject()
+      boundaries.push({
+        id: row.id,
+        projectId: row.project_id,
+        projectName: row.project_name,
+        fileName: row.file_name,
+        geometryJson: row.geometry_json,
+        centroidLat: row.centroid_lat,
+        centroidLon: row.centroid_lon,
+        bounds: row.bounds,
+        color: row.color,
+        createdAt: row.created_at
+      })
+    }
+    stmt.free()
+    res.json({ code: 200, message: 'success', data: boundaries })
+  } catch (error) {
+    console.error('获取边界失败:', error)
+    res.status(500).json({ code: 500, message: '获取边界失败' })
+  }
+})
+
+// 获取单个项目的边界
+app.get('/api/project-boundaries/:projectId', (req, res) => {
+  try {
+    const stmt = db.prepare('SELECT * FROM project_boundaries WHERE project_id = ?')
+    stmt.bind([req.params.projectId])
+    if (stmt.step()) {
+      const row = stmt.getAsObject()
+      stmt.free()
+      res.json({
+        code: 200, message: 'success', data: {
+          id: row.id,
+          projectId: row.project_id,
+          fileName: row.file_name,
+          geometryJson: row.geometry_json,
+          centroidLat: row.centroid_lat,
+          centroidLon: row.centroid_lon,
+          bounds: row.bounds,
+          color: row.color,
+          createdAt: row.created_at
+        }
+      })
+    } else {
+      stmt.free()
+      res.json({ code: 200, message: 'success', data: null })
+    }
+  } catch (error) {
+    console.error('获取边界失败:', error)
+    res.status(500).json({ code: 500, message: '获取边界失败' })
+  }
+})
+
+// 上传项目边界 (接收 GeoJSON)
+app.post('/api/project-boundaries', (req, res) => {
+  try {
+    const { projectId, geometryJson, fileName, centroidLat, centroidLon, bounds, color } = req.body
+
+    if (!projectId || !geometryJson) {
+      return res.status(400).json({ code: 400, message: '项目ID和几何数据不能为空' })
+    }
+
+    // 先删除该项目的旧边界
+    db.run('DELETE FROM project_boundaries WHERE project_id = ?', [projectId])
+
+    const id = generateId()
+    db.run(`
+      INSERT INTO project_boundaries (id, project_id, file_name, geometry_json, centroid_lat, centroid_lon, bounds, color)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `, [id, projectId, fileName || '', geometryJson, centroidLat || null, centroidLon || null, bounds || '', color || '#3388ff'])
+
+    saveDatabase()
+    res.json({ code: 200, message: '边界上传成功', data: { id, projectId } })
+  } catch (error) {
+    console.error('上传边界失败:', error)
+    res.status(500).json({ code: 500, message: '上传边界失败' })
+  }
+})
+
+// 删除项目边界
+app.delete('/api/project-boundaries/:projectId', (req, res) => {
+  try {
+    db.run('DELETE FROM project_boundaries WHERE project_id = ?', [req.params.projectId])
+    saveDatabase()
+    res.json({ code: 200, message: '删除成功' })
+  } catch (error) {
+    console.error('删除边界失败:', error)
+    res.status(500).json({ code: 500, message: '删除失败' })
+  }
+})
+
 // 初始化默认管理员用户
 function initDefaultUser() {
   const checkStmt = db.prepare('SELECT COUNT(*) as count FROM users WHERE username = ?')
@@ -1563,12 +2443,19 @@ function initDefaultUser() {
 
   if (count === 0) {
     const id = generateId()
-    db.run(`INSERT INTO users (id, username, password, name, role) VALUES (?, ?, ?, ?, ?)`,
-      [id, 'admin', 'admin123', '系统管理员', 'ADMIN'])
+    const hashedPassword = hashPassword('admin123')
+    db.run(`INSERT INTO users (id, username, password, name, phone, email, role, status) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+      [id, 'admin', hashedPassword, '系统管理员', '', '', 'ADMIN'])
     console.log('默认管理员账户: admin / admin123')
     saveDatabase()
   }
 }
+
+// Vue Router 兜底：非 API 路由返回 index.html
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api')) return res.status(404).json({ code: 404, message: 'API 不存在' })
+  res.sendFile(path.join(__dirname, '../../dist/index.html'))
+})
 
 initDatabase().then(() => {
   initDefaultUser()

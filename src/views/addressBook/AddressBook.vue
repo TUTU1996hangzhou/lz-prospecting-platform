@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, onMounted, computed } from 'vue'
+import { ref, reactive, onMounted, computed, toRaw } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getAddressBookList, addContact, updateContact, deleteContact, importContacts, importContactsExcel } from '../../api/addressBook'
 
@@ -18,6 +18,17 @@ const selectedUnit = ref('')
 
 // 排序状态
 const sortState = reactive({ prop: 'name', order: 'ascending' })
+const formRef = ref(null)
+
+// 联系人类型选项
+const typeOptions = [
+  { value: 0, label: '未分类' },
+  { value: 1, label: '委托单位' },
+  { value: 2, label: '地方文保部门' },
+  { value: 3, label: '第三方单位' },
+  { value: 4, label: '建设单位' }
+]
+const getTypeLabel = (type) => typeOptions.find(t => t.value === type)?.label || '未分类'
 
 // 表单数据
 const formData = reactive({
@@ -25,7 +36,8 @@ const formData = reactive({
   unit: '',
   phone: '',
   email: '',
-  remark: ''
+  remark: '',
+  type: 0
 })
 
 // 表单规则
@@ -162,6 +174,7 @@ const handleEdit = (row) => {
   formData.phone = row.phone || ''
   formData.email = row.email || ''
   formData.remark = row.remark || ''
+  formData.type = row.type || 0
   dialogVisible.value = true
 }
 
@@ -172,22 +185,28 @@ const resetForm = () => {
   formData.phone = ''
   formData.email = ''
   formData.remark = ''
+  formData.type = 0
 }
 
 // 提交表单
 const handleSubmit = async () => {
+  if (!formRef.value) return
   try {
+    await formRef.value.validate()
+    const submitData = { ...toRaw(formData) }
     if (isEdit.value) {
-      await updateContact(currentContactId.value, formData)
+      await updateContact(currentContactId.value, submitData)
       ElMessage.success('更新成功')
     } else {
-      await addContact(formData)
+      await addContact(submitData)
       ElMessage.success('添加成功')
     }
     dialogVisible.value = false
     fetchContactList()
   } catch (error) {
-    ElMessage.error(isEdit.value ? '更新失败' : '添加失败')
+    if (error !== false) {
+      ElMessage.error(isEdit.value ? '更新失败' : '添加失败')
+    }
   }
 }
 
@@ -386,6 +405,13 @@ onMounted(() => {
         @sort-change="handleSortChange"
       >
         <el-table-column prop="name" label="姓名" width="120" sortable />
+        <el-table-column label="类型" width="120" sortable>
+          <template #default="{ row }">
+            <el-tag :type="row.type === 1 ? '' : row.type === 2 ? 'success' : row.type === 3 ? 'warning' : row.type === 4 ? 'danger' : 'info'" size="small">
+              {{ getTypeLabel(row.type) }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="unit" label="单位" min-width="250" sortable />
         <el-table-column prop="phone" label="电话" width="150" sortable />
         <el-table-column prop="email" label="邮箱" width="200" />
@@ -427,6 +453,11 @@ onMounted(() => {
       >
         <el-form-item label="姓名" prop="name">
           <el-input v-model="formData.name" placeholder="请输入姓名" />
+        </el-form-item>
+        <el-form-item label="类型" prop="type">
+          <el-select v-model="formData.type" placeholder="请选择类型" style="width: 100%">
+            <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" />
+          </el-select>
         </el-form-item>
         <el-form-item label="单位" prop="unit">
           <el-input v-model="formData.unit" placeholder="请输入单位" />

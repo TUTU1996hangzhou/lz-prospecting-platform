@@ -4,164 +4,134 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-良渚古城资产公司勘探项目管理平台 (Liangzhu Archaeological Prospecting Project Management Platform) - a Vue3 + Element Plus application for managing archaeological exploration projects, attachments, and address books.
+良渚古城资产公司勘探项目管理平台 — a full-stack application for managing archaeological prospecting projects, document attachments, and contacts. Built for 良渚古城资产公司 (Liangzhu Ancient City Asset Company).
 
 ## Architecture
 
+All source code lives in `lz-prospecting-platform/`. The project is a single repo with frontend and backend colocated:
+
 ```
 lz-prospecting-platform/
-├── frontend/                    # Vue3 SPA (src/, public/, vite.config.js)
+├── src/                          # Vue 3 frontend
+│   ├── api/                      # API layer (real + mock)
+│   ├── components/               # Shared components
+│   ├── constants/project.js      # Business constants (types, phases, materials, file rules)
+│   ├── router/index.js           # Routes with auth guards
+│   ├── utils/file.js             # File validation, hashing, download helpers
+│   ├── views/                    # Page-level components
+│   │   ├── project/              # Project CRUD (list, create, edit, detail)
+│   │   ├── process/              # Project workflow/phase management
+│   │   ├── progress/             # Progress tracking with Gantt chart
+│   │   ├── archive/              # Archived projects
+│   │   ├── addressBook/          # Contact management
+│   │   ├── system/               # User management (ADMIN only)
+│   │   ├── login/                # Login page
+│   │   ├── Cockpit.vue           # Full-screen dashboard
+│   │   └── Statistics.vue        # Project statistics
+│   └── test/                     # Tests (api/, e2e/, utils/, components/)
 ├── backend/
 │   └── src/
-│       └── index.js           # Express API server (port 3002)
-│       └── data.db            # sql.js SQLite database
-├── dist/                       # Built frontend files
-└── uploads/                    # Uploaded attachments
+│       ├── index.js              # Express API server (~55KB, all routes in one file)
+│       └── data.db               # sql.js SQLite database (auto-created)
+├── uploads/                      # Uploaded attachments (served statically)
+├── vite.config.js                # Vite config with proxy to backend
+└── playwright.config.js          # Playwright E2E config
 ```
 
-### Frontend Stack
-- Vue 3.5+ with Composition API
-- Vite 8 for build/dev
-- Element Plus 2.14 for UI components
-- Vue Router 4 for routing
-- Axios for API calls
-- xlsx for Excel import/export
+### Tech Stack
 
-### Backend Stack
-- Express.js API server
-- sql.js (SQLite in-memory/persisted to data.db)
-- multer for file uploads (max 1GB/file)
-- xlsx for Excel generation
+**Frontend**: Vue 3.5 (Composition API) + Vite 8 + Element Plus 2.14 + Vue Router 4 + Axios + xlsx + SCSS
 
-### API Configuration
-Frontend API config is in `src/api/index.js`:
-- `USE_MOCK = true`: uses mock data in `src/api/mock.js`
-- `USE_MOCK = false`: connects to backend at `API_BASE_URL` (default: `http://localhost:3002`)
+**Backend**: Express.js + sql.js (SQLite) + multer (file uploads, max 1GB) + xlsx (Excel generation)
 
-## Commands
+### API Mock/Real Toggle
 
-### Frontend (lz-prospecting-platform/)
-```bash
-npm install
-npm run dev      # Development server (includes --host for external access)
-npm run build    # Production build
-```
+`src/api/index.js` controls whether the frontend uses mock data or the real backend:
+- `USE_MOCK = true` — all API calls go through `src/api/mockService.js` (in-memory mock data)
+- `USE_MOCK = false` — calls go to `API_BASE_URL` (default: `http://localhost:3002`)
 
-### Backend (lz-prospecting-platform/backend/)
-```bash
-npm install
-node src/index.js  # Starts API server on port 3002
-```
+Each API function in `src/api/project.js`, `src/api/attachment.js`, etc. checks `USE_MOCK` and delegates accordingly. When adding new API endpoints, follow this pattern.
 
-### Testing
-```bash
-npm run test:run        # Run unit tests (Vitest)
-npm run test           # Run unit tests in watch mode
-npm run test:e2e       # Run E2E tests (Playwright, requires backend running)
-npm run test:e2e:ui    # Run E2E tests with UI
-```
+### Auth Model
 
-**Note**: E2E tests require the backend server running on `http://localhost:3002` before starting.
+- JWT-like token stored in `localStorage` as `accessToken`
+- Token expires after 7 days (checked in router guard)
+- User info stored in `localStorage` as `userInfo` (JSON)
+- Roles: `ADMIN` (full access including user management) and `USER`
+- Default credentials: `admin` / `admin123`
+
+### Key Business Logic
+
+**Project phases** (`constants/project.js` — `PROJECT_PHASES`): 10 stages from contract signing through archival.
+
+**Material types** (`constants/project.js` — `MATERIAL_LIST`): 9 standard document types required for archival (contracts, reports, photos, etc.).
+
+**File uploads**: Only `.pdf`, `.doc`, `.docx`, `.jpg`, `.jpeg`. Size limits vary by type (PDF 50MB, Word 100MB, images 10MB). Images auto-compressed. SHA-256 integrity verification on upload. The 1GB `maxFileSize` in multer is the hard ceiling; individual route handlers enforce the stricter per-type limits.
+
+**Project archival**: Validates that all 9 required material types have attachments and construction progress is 100% before allowing archive.
 
 ## Key API Endpoints
 
-**Projects**
-- `GET /api/projects` - List projects (supports pagination, filtering, sorting)
-- `GET /api/projects/:id` - Get project detail
-- `POST /api/projects` - Create project
-- `PUT /api/projects/:id` - Update project
-- `DELETE /api/projects/:id` - Delete project
-- `POST /api/projects/:id/archive` - Archive project (validates attachment completeness)
-- `POST /api/projects/:id/unarchive` - Unarchive project
+All API routes are prefixed with `/api`. Main route files in `backend/src/index.js`:
 
-**Attachments**
-- `GET /api/projects/:projectId/attachments` - List project attachments
-- `POST /api/projects/:projectId/attachments` - Upload attachment
-- `DELETE /api/attachments/:id` - Delete attachment
+| Route | Methods | Description |
+|---|---|---|
+| `/projects` | GET, POST | List/create projects |
+| `/projects/:id` | GET, PUT, DELETE | Project CRUD |
+| `/projects/:id/archive` | POST | Archive project |
+| `/projects/:id/unarchive` | POST | Restore archived project |
+| `/projects/:id/attachments` | GET, POST | List/upload attachments |
+| `/projects/:id/events` | GET, POST | Project timeline events |
+| `/attachments/:id` | DELETE | Delete attachment |
+| `/projects/export` | GET | Export projects to Excel |
+| `/project/template` | GET | Download import template |
+| `/project/import` | POST | Import projects from Excel |
+| `/address-book` | GET, POST | Contact list |
+| `/address-book/import/excel` | POST | Import contacts from Excel |
+| `/statistics` | GET | Dashboard statistics |
+| `/health` | GET | Server health check |
+| `/files/:id` | GET | Download file by attachment ID |
 
-**Import/Export**
-- `GET /api/project/template` - Download project import Excel template
-- `POST /api/project/import` - Import projects from Excel
-- `GET /api/projects/export` - Export projects to Excel
+## Commands
 
-**Address Book**
-- `GET /api/address-book` - List contacts
-- `POST /api/address-book` - Add contact
-- `GET /api/address-book/template` - Download address book import template
-- `POST /api/address-book/import/excel` - Import contacts from Excel
+All commands run from `lz-prospecting-platform/`:
 
-**Other**
-- `GET /api/health` - Health check
-- `GET /api/statistics` - Project statistics
+```bash
+# Frontend
+npm install
+npm run dev              # Dev server on port 5173 (with --host)
+npm run build            # Production build → dist/
 
-## Database Schema
+# Backend (from lz-prospecting-platform/backend/)
+npm install
+node src/index.js        # API server on port 3002
 
-**projects** - Core project data with fields like name, type, location, area, status, urgency, process_phase, and phase timestamps (contract_sign_time, survey_start_time, construction_start_time, report_submit_time, archive_time)
+# Testing
+npm run test             # Vitest watch mode
+npm run test:run         # Vitest single run
+npm run test:coverage    # With coverage
+npm run test:e2e         # Playwright E2E (requires backend running on :3002)
+npm run test:e2e:ui      # Playwright with UI
+```
 
-**attachments** - Project attachments linked via project_id and material_type_id (15 standard material types)
-
-**events** - Project events/timeline entries
-
-**contacts** - Address book contacts
-
-**users** - User accounts (default: admin/admin123)
-
-## Development Notes
-
-1. Backend uses sql.js which loads from `backend/src/data.db` - database auto-creates tables on first run
-2. File uploads go to `backend/uploads/` directory served statically at `/uploads/`
-3. Project archiving validates that required materials (9 types) are present before allowing archive
-4. Gantt chart uses 5 phase time fields for colored segment display
-5. Multi-field sorting supported: commissionTime, createdAt, name, area, processPhase, urgency
-
-## Testing
-
-Test files are located in `src/test/`:
-- `src/test/api/` - Unit tests for API endpoints
-- `src/test/e2e/` - End-to-end tests with Playwright
-- `src/test/utils/` - Utility function tests
-- `src/test/components/` - Component tests
+Run a single test file:
+```bash
+npx vitest run src/test/api/project.test.js
+```
 
 ## Deployment
 
-### Vercel (Frontend)
+Production deployment is on Alibaba Cloud (阿里云) ECS at `47.96.156.226`:
+- **Frontend**: IIS serves `dist/` on port 80 with URL rewrite (Vue Router fallback) and reverse proxy for `/api` → `localhost:3002`
+- **Backend**: PM2-managed Node.js process (`pm2 start src/index.js --name lz-backend`)
+- **Database**: `backend/src/data.db` (sql.js, persisted to disk)
+- **Full guide**: `阿里云服务器部署指南.md` at repo root
 
-1. Push code to GitHub
-2. Import repository in Vercel (https://vercel.com)
-3. Set environment variable: `VITE_API_BASE_URL` = your backend URL
-4. Deploy
+## Testing
 
-**Important**: Before deploying, update `src/api/index.js`:
-```javascript
-export const USE_MOCK = false
-export const API_BASE_URL = 'https://your-backend.railway.app'  // Your actual backend URL
-```
-
-### Backend Deployment (Railway/Render)
-
-The backend runs on Node.js and can be deployed to:
-- **Railway** (railway.app) - Recommended, easy Node.js deployment
-- **Render** (render.com) - Also supports Node.js apps
-
-1. Create account on Railway/Render
-2. Connect your GitHub repository
-3. Set start command: `node backend/src/index.js`
-4. Set environment variable: `PORT=3002`
-5. Deploy
-
-The backend will be available at `https://your-app.railway.app` or similar.
-
-### File Integrity Verification
-
-The system includes MD5-based file integrity verification:
-- On upload: MD5 is computed and stored with the file
-- On download: Client can verify file matches stored MD5
-- UI shows "验证" button for each attachment
-- Verification results: ✅ VALID / ❌ MISMATCH
-
-## Database Schema
-
-**attachments** table now includes:
-- `md5_hash` - MD5 checksum of uploaded file
-- `original_size` - Original file size in bytes
-- `integrity_verified` - Boolean flag for verification status
+- `src/test/api/` — Unit tests for API service functions
+- `src/test/e2e/` — Playwright end-to-end tests (project workflow, attachments, data persistence, import/export)
+- `src/test/utils/` — Utility function tests (file helpers)
+- `src/test/components/` — Vue component tests
+- Test setup: `src/test/setup.js`
+- Vitest config in `vite.config.js` under `test` key (jsdom environment)

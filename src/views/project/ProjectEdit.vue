@@ -1,9 +1,9 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getProjectDetail, updateProject, getProjectTypes } from '../../api/project'
-import { addContact } from '../../api/addressBook'
+import { addContact, getAddressBookList, updateContact } from '../../api/addressBook'
 
 const route = useRoute()
 const router = useRouter()
@@ -11,6 +11,37 @@ const router = useRouter()
 const projectId = route.params.id
 const loading = ref(false)
 const saving = ref(false)
+const formRef = ref(null)
+
+// 日期选择器快捷选项
+const dateShortcuts = [
+  { text: '今天', value: new Date() }
+]
+
+// 通讯录列表
+const contactList = ref([])
+const entrustingContacts = computed(() => contactList.value.filter(c => c.type === 1))
+const heritageContacts = computed(() => contactList.value.filter(c => c.type === 2))
+const thirdPartyContacts = computed(() => contactList.value.filter(c => c.type === 3))
+const constructionContacts = computed(() => contactList.value.filter(c => c.type === 4))
+
+const fetchContactList = async () => {
+  try {
+    const res = await getAddressBookList({ page: 1, pageSize: 1000 })
+    contactList.value = res.data || []
+  } catch (e) {
+    console.error('获取通讯录失败:', e)
+  }
+}
+
+// 联系人选择器
+const onContactSelect = (contactId, type) => {
+  const contact = contactList.value.find(c => (c.contactId || c.id) === contactId)
+  if (!contact) return
+  formData.value[`${type}ContactId`] = contact.contactId || contact.id
+  formData.value[`${type}ContactName`] = contact.name
+  formData.value[`${type}ContactPhone`] = contact.phone || ''
+}
 
 // 项目表单数据
 const formData = ref({
@@ -30,6 +61,18 @@ const formData = ref({
   localHeritageOffice: '',  // 地方文保所
   constructionUnit: '',    // 建设单位
   teamLeader: '',          // 领队
+  entrustingContactId: null,
+  entrustingContactName: '',
+  entrustingContactPhone: '',
+  localHeritageContactId: null,
+  localHeritageContactName: '',
+  localHeritageContactPhone: '',
+  constructionContactId: null,
+  constructionContactName: '',
+  constructionContactPhone: '',
+  teamLeaderContactId: null,
+  teamLeaderContactName: '',
+  teamLeaderContactPhone: '',
   // 商务进度
   businessProgress: {
     totalAmount: null,
@@ -46,6 +89,22 @@ const formData = ref({
     estimatedCompletion: ''
   }
 })
+
+// 表单验证规则
+const formRules = {
+  name: [
+    { required: true, message: '请输入项目名称', trigger: 'blur' },
+    { minLength: 2, maxLength: 100, message: '项目名称长度为2-100个字符', trigger: 'blur' }
+  ],
+  type: [{ required: true, message: '请选择项目类型', trigger: 'change' }],
+  commissionTime: [{ required: true, message: '请选择委托时间', trigger: 'change' }],
+  area: [
+    { type: 'number', min: 0, message: '面积不能为负数', trigger: 'blur' },
+    { pattern: /^\d+(\.\d{1,2})?$/, message: '面积最多保留两位小数', trigger: 'blur' }
+  ],
+  province: [{ required: true, message: '请选择省份', trigger: 'change' }],
+  city: [{ required: true, message: '请选择城市', trigger: 'change' }]
+}
 
 // 项目类型选项
 const projectTypeOptions = ref([{ id: 'PROSPECTING', name: '考古勘探项目' }])
@@ -110,64 +169,46 @@ const fetchProjectDetail = async () => {
 
 // 自动填充通讯录
 const autoFillAddressBook = async () => {
-  const contacts = []
+  const contactTypes = [
+    { nameKey: 'entrustingContactName', phoneKey: 'entrustingContactPhone', idKey: 'entrustingContactId', remark: '委托单位', fallbackName: formData.value.entrustingUnit },
+    { nameKey: 'localHeritageContactName', phoneKey: 'localHeritageContactPhone', idKey: 'localHeritageContactId', remark: '地方文保所', fallbackName: formData.value.localHeritageOffice },
+    { nameKey: 'constructionContactName', phoneKey: 'constructionContactPhone', idKey: 'constructionContactId', remark: '建设单位', fallbackName: formData.value.constructionUnit },
+    { nameKey: 'teamLeaderContactName', phoneKey: 'teamLeaderContactPhone', idKey: 'teamLeaderContactId', remark: '领队', fallbackName: formData.value.teamLeader }
+  ]
 
-  if (formData.value.entrustingUnit) {
-    contacts.push({
-      name: formData.value.entrustingUnit,
-      unit: formData.value.entrustingUnit,
-      remark: '委托单位'
-    })
-  }
+  for (const ct of contactTypes) {
+    const name = formData.value[ct.nameKey] || ct.fallbackName
+    const phone = formData.value[ct.phoneKey]
+    const contactId = formData.value[ct.idKey]
+    if (!name) continue
 
-  if (formData.value.localHeritageOffice) {
-    contacts.push({
-      name: formData.value.localHeritageOffice,
-      unit: formData.value.localHeritageOffice,
-      remark: '地方文保所'
-    })
-  }
-
-  if (formData.value.constructionUnit) {
-    contacts.push({
-      name: formData.value.constructionUnit,
-      unit: formData.value.constructionUnit,
-      remark: '建设单位'
-    })
-  }
-
-  if (formData.value.teamLeader) {
-    contacts.push({
-      name: formData.value.teamLeader,
-      unit: '',
-      remark: '项目领队'
-    })
-  }
-
-  for (const contact of contacts) {
     try {
-      await addContact(contact)
+      if (contactId) {
+        await updateContact(contactId, { name, phone: phone || null })
+      } else {
+        const result = await addContact({ name, phone: phone || null, remark: ct.remark })
+        if (result?.data?.contactId) {
+          formData.value[ct.idKey] = result.data.contactId
+        }
+      }
     } catch (error) {
       console.error('自动填充通讯录失败:', error)
     }
-  }
-
-  if (contacts.length > 0) {
-    ElMessage.success(`已自动填充 ${contacts.length} 条通讯录记录`)
   }
 }
 
 // 保存项目
 const handleSave = async () => {
-  saving.value = true
+  if (!formRef.value) return
   try {
+    await formRef.value.validate()
+    saving.value = true
     await autoFillAddressBook()
     await updateProject(projectId, formData.value)
     ElMessage.success('保存成功')
     router.push({ name: 'ProjectList' })
   } catch (error) {
     console.error('保存失败:', error)
-    ElMessage.error('保存失败')
   } finally {
     saving.value = false
   }
@@ -181,6 +222,7 @@ const handleBack = () => {
 onMounted(() => {
   loadProjectTypes()
   fetchProjectDetail()
+  fetchContactList()
 })
 </script>
 
@@ -194,7 +236,7 @@ onMounted(() => {
         </div>
       </template>
 
-      <el-form :model="formData" label-width="140px" class="project-form">
+      <el-form ref="formRef" :model="formData" :rules="formRules" label-width="140px" class="project-form">
         <el-row :gutter="20">
           <el-col :span="12">
             <el-form-item label="项目名称">
@@ -224,6 +266,7 @@ onMounted(() => {
                 placeholder="选择委托时间"
                 format="YYYY/MM/DD"
                 value-format="YYYY-MM-DD"
+                :shortcuts="dateShortcuts"
                 style="width: 100%"
               />
             </el-form-item>
@@ -257,30 +300,54 @@ onMounted(() => {
           <el-input v-model="formData.address" placeholder="请输入详细地址" />
         </el-form-item>
 
-        <el-divider content-position="left">联络单位</el-divider>
+        <el-divider content-position="left">联络单位联系人</el-divider>
 
         <el-row :gutter="20">
           <el-col :span="12">
-            <el-form-item label="委托单位">
-              <el-input v-model="formData.entrustingUnit" placeholder="请输入委托单位" />
+            <el-form-item label="委托单位联系人">
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <el-select v-model="formData.entrustingContactId" placeholder="从通讯录选择" clearable filterable style="width: 140px" @change="(val) => onContactSelect(val, 'entrusting')">
+                  <el-option v-for="c in entrustingContacts" :key="c.contactId || c.id" :label="c.name" :value="c.contactId || c.id" />
+                </el-select>
+                <el-input v-model="formData.entrustingContactName" placeholder="姓名" style="flex: 1" />
+                <el-input v-model="formData.entrustingContactPhone" placeholder="电话" style="flex: 1" />
+              </div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="地方文保所">
-              <el-input v-model="formData.localHeritageOffice" placeholder="请输入地方文保所" />
+            <el-form-item label="地方文保部门联系人">
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <el-select v-model="formData.localHeritageContactId" placeholder="从通讯录选择" clearable filterable style="width: 140px" @change="(val) => onContactSelect(val, 'localHeritage')">
+                  <el-option v-for="c in heritageContacts" :key="c.contactId || c.id" :label="c.name" :value="c.contactId || c.id" />
+                </el-select>
+                <el-input v-model="formData.localHeritageContactName" placeholder="姓名" style="flex: 1" />
+                <el-input v-model="formData.localHeritageContactPhone" placeholder="电话" style="flex: 1" />
+              </div>
             </el-form-item>
           </el-col>
         </el-row>
 
         <el-row :gutter="20">
           <el-col :span="12">
-            <el-form-item label="建设单位">
-              <el-input v-model="formData.constructionUnit" placeholder="请输入建设单位" />
+            <el-form-item label="建设单位联系人">
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <el-select v-model="formData.constructionContactId" placeholder="从通讯录选择" clearable filterable style="width: 140px" @change="(val) => onContactSelect(val, 'construction')">
+                  <el-option v-for="c in constructionContacts" :key="c.contactId || c.id" :label="c.name" :value="c.contactId || c.id" />
+                </el-select>
+                <el-input v-model="formData.constructionContactName" placeholder="姓名" style="flex: 1" />
+                <el-input v-model="formData.constructionContactPhone" placeholder="电话" style="flex: 1" />
+              </div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="领队">
-              <el-input v-model="formData.teamLeader" placeholder="请输入领队姓名" />
+            <el-form-item label="领队联系人">
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <el-select v-model="formData.teamLeaderContactId" placeholder="从通讯录选择" clearable filterable style="width: 140px" @change="(val) => onContactSelect(val, 'teamLeader')">
+                  <el-option v-for="c in thirdPartyContacts" :key="c.contactId || c.id" :label="c.name" :value="c.contactId || c.id" />
+                </el-select>
+                <el-input v-model="formData.teamLeaderContactName" placeholder="姓名" style="flex: 1" />
+                <el-input v-model="formData.teamLeaderContactPhone" placeholder="电话" style="flex: 1" />
+              </div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -319,6 +386,7 @@ onMounted(() => {
                 placeholder="选择日期"
                 format="YYYY/MM/DD"
                 value-format="YYYY-MM-DD"
+                :shortcuts="dateShortcuts"
                 style="width: 100%"
               />
             </el-form-item>
@@ -359,6 +427,7 @@ onMounted(() => {
                 placeholder="选择日期"
                 format="YYYY/MM/DD"
                 value-format="YYYY-MM-DD"
+                :shortcuts="dateShortcuts"
                 style="width: 100%"
               />
             </el-form-item>

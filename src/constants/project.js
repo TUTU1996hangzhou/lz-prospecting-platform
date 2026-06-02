@@ -76,18 +76,18 @@ export const MATERIAL_LIST = [
   }
 ]
 
-// 项目流程阶段
+// 项目流程阶段（id为数字，对应后端process_phase 1-10）
 export const PROJECT_PHASES = [
-  { id: 'CONTRACT_PENDING', name: '合同待签订', icon: 'Document', description: '等待合同审核签订' },
-  { id: 'SURVEY_PENDING', name: '踏勘待进行', icon: 'Location', description: '等待现场踏勘' },
-  { id: 'SURVEY_COMPLETED', name: '踏勘已完成', icon: 'CircleCheck', description: '现场踏勘已完成' },
-  { id: 'EXPLORATION_PENDING', name: '进场待审批', icon: 'Clock', description: '等待进场审批' },
-  { id: 'EXPLORATION_IN_PROGRESS', name: '勘探进行中', icon: 'Tools', description: '现场勘探作业中' },
-  { id: 'EXPLORATION_COMPLETED', name: '勘探已完成', icon: 'CircleCheck', description: '勘探作业已完成' },
-  { id: 'REPORT_PENDING', name: '报告待审核', icon: 'DocumentCopy', description: '报告编制审核中' },
-  { id: 'REPORT_APPROVED', name: '报告已审批', icon: 'Stamp', description: '报告审批通过' },
-  { id: 'SETTLEMENT_PENDING', name: '结款待完成', icon: 'Money', description: '等待项目回款' },
-  { id: 'ARCHIVED', name: '已归档', icon: 'FolderChecked', description: '项目已归档完成' }
+  { id: 1, name: '合同待签订', icon: 'Document', description: '等待合同审核签订' },
+  { id: 2, name: '踏勘待进行', icon: 'Location', description: '等待现场踏勘' },
+  { id: 3, name: '踏勘已完成', icon: 'CircleCheck', description: '现场踏勘已完成' },
+  { id: 4, name: '进场待审批', icon: 'Clock', description: '等待进场审批' },
+  { id: 5, name: '勘探进行中', icon: 'Tools', description: '现场勘探作业中' },
+  { id: 6, name: '勘探已完成', icon: 'CircleCheck', description: '勘探作业已完成' },
+  { id: 7, name: '报告待审核', icon: 'DocumentCopy', description: '报告编制审核中' },
+  { id: 8, name: '报告已审批', icon: 'Stamp', description: '报告审批通过' },
+  { id: 9, name: '结款待完成', icon: 'Money', description: '等待项目回款' },
+  { id: 10, name: '已归档', icon: 'FolderChecked', description: '项目已归档完成' }
 ]
 
 // 支持的文件上传格式 - 限制为 PDF、doc、jpg

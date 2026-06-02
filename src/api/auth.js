@@ -36,8 +36,18 @@ export function getCurrentUser() {
   })
 }
 
+// 刷新 access token
+export function refreshToken(refreshToken) {
+  return request({
+    url: '/api/auth/refresh',
+    method: 'post',
+    data: { refreshToken }
+  })
+}
+
 export default {
   login,
   logout,
-  getCurrentUser
+  getCurrentUser,
+  refreshToken
 }

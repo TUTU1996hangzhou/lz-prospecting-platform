@@ -1,10 +1,12 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { getProjectDetail, updateProject } from '../../api/project'
+import { getAddressBookList, updateContact, addContact } from '../../api/addressBook'
 import ProjectEventModal from '../../components/ProjectEventModal.vue'
 import ProjectAttachmentModal from '../../components/ProjectAttachmentModal.vue'
+import { PROJECT_PHASES } from '../../constants/project'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,6 +18,7 @@ const projectData = ref(null)
 // 内嵌编辑模式
 const isEditing = ref(false)
 const editFormData = ref({})
+let phasesSnapshot = null
 const saving = ref(false)
 
 // 事件记录弹窗
@@ -37,6 +40,40 @@ const uploadLoading = ref(false)
 const previewImageVisible = ref(false)
 const previewImageList = ref([])
 
+// 日期选择器快捷选项
+const dateShortcuts = [
+  {
+    text: '今天',
+    value: new Date()
+  }
+]
+
+// 通讯录列表（用于联系人选择器）
+const contactList = ref([])
+const entrustingContacts = computed(() => contactList.value.filter(c => c.type === 1))
+const heritageContacts = computed(() => contactList.value.filter(c => c.type === 2))
+const thirdPartyContacts = computed(() => contactList.value.filter(c => c.type === 3))
+const constructionContacts = computed(() => contactList.value.filter(c => c.type === 4))
+
+const fetchContactList = async () => {
+  try {
+    const res = await getAddressBookList({ page: 1, pageSize: 1000 })
+    contactList.value = res.data || []
+  } catch (e) {
+    console.error('获取通讯录失败:', e)
+  }
+}
+
+// 联系人选择器：选中后填充姓名和电话
+const onContactSelect = (contactId, type) => {
+  const contact = contactList.value.find(c => (c.contactId || c.id) === contactId)
+  if (!contact) return
+  const prefix = type // entrusting, localHeritage, construction, teamLeader
+  editFormData.value[`${prefix}ContactId`] = contact.contactId || contact.id
+  editFormData.value[`${prefix}ContactName`] = contact.name
+  editFormData.value[`${prefix}ContactPhone`] = contact.phone || ''
+}
+
 // 项目类型颜色映射
 const typeColorMap = {
   'PROSPECTING': { bgc: '#ffb415', borderColor: '#ab7607', text: '考古勘探项目' }
@@ -54,6 +91,18 @@ const getTypeStyle = (type) => {
 const getTypeText = (type) => {
   return typeColorMap[type]?.text || type
 }
+
+// 联络单位联系人表格数据
+const contactTableData = computed(() => {
+  if (!projectData.value) return []
+  const d = projectData.value
+  return [
+    { label: '委托单位联系人', name: d.entrustingContactName || d.entrustingUnit || '-', phone: d.entrustingContactPhone || '-' },
+    { label: '地方文保部门联系人', name: d.localHeritageContactName || d.localHeritageOffice || '-', phone: d.localHeritageContactPhone || '-' },
+    { label: '建设单位联系人', name: d.constructionContactName || d.constructionUnit || '-', phone: d.constructionContactPhone || '-' },
+    { label: '领队联系人', name: d.teamLeaderContactName || d.teamLeader || '-', phone: d.teamLeaderContactPhone || '-' }
+  ]
+})
 
 // 获取项目详情
 const fetchProjectDetail = async () => {
@@ -92,6 +141,20 @@ const handleEdit = () => {
   if (!editFormData.value.constructionStartTime) editFormData.value.constructionStartTime = null
   if (!editFormData.value.reportSubmitTime) editFormData.value.reportSubmitTime = null
   if (!editFormData.value.archiveTime) editFormData.value.archiveTime = null
+  if (!editFormData.value.projectDispatchTime) editFormData.value.projectDispatchTime = null
+  if (!editFormData.value.projectCompletionTime) editFormData.value.projectCompletionTime = null
+  if (!editFormData.value.projectAcceptanceTime) editFormData.value.projectAcceptanceTime = null
+  if (!editFormData.value.approvalTime) editFormData.value.approvalTime = null
+  if (!editFormData.value.invoiceTime) editFormData.value.invoiceTime = null
+  // 确保联系人字段存在
+  const contactFields = ['entrusting', 'localHeritage', 'construction', 'teamLeader']
+  contactFields.forEach(prefix => {
+    if (!editFormData.value[`${prefix}ContactId`]) editFormData.value[`${prefix}ContactId`] = null
+    if (!editFormData.value[`${prefix}ContactName`]) editFormData.value[`${prefix}ContactName`] = ''
+    if (!editFormData.value[`${prefix}ContactPhone`]) editFormData.value[`${prefix}ContactPhone`] = ''
+  })
+  // 保存子流程快照，取消时恢复
+  phasesSnapshot = JSON.parse(JSON.stringify(phases.value))
   isEditing.value = true
 }
 
@@ -99,6 +162,11 @@ const handleEdit = () => {
 const handleCancelEdit = () => {
   isEditing.value = false
   editFormData.value = {}
+  // 恢复子流程快照
+  if (phasesSnapshot) {
+    phases.value = phasesSnapshot
+    phasesSnapshot = null
+  }
 }
 
 // 保存编辑
@@ -109,6 +177,7 @@ const handleSaveEdit = async () => {
     ElMessage.success('保存成功')
     isEditing.value = false
     fetchProjectDetail()
+    fetchContactList()
   } catch (error) {
     console.error('保存失败:', error)
     ElMessage.error('保存失败')
@@ -128,7 +197,10 @@ const handleOpenAttachment = () => {
 }
 
 // 打开每日勘探记录弹窗
+const dailyLogEditIndex = ref(-1) // -1 = 新增模式, >= 0 = 编辑模式
+
 const handleOpenDailyLog = () => {
+  dailyLogEditIndex.value = -1
   dailyLogForm.value = {
     remark: '',
     images: []
@@ -137,6 +209,49 @@ const handleOpenDailyLog = () => {
     { date: new Date().toISOString().split('T')[0], area: null }
   ]
   dailyLogVisible.value = true
+}
+
+const handleEditDailyLog = (index) => {
+  const log = projectData.value.constructionProgress.dailyLogs[index]
+  dailyLogEditIndex.value = index
+  dailyLogForm.value = {
+    remark: log.remark || '',
+    images: log.images ? [...log.images] : []
+  }
+  dailyLogEntries.value = [
+    { date: log.date, area: log.area }
+  ]
+  dailyLogVisible.value = true
+}
+
+const handleDeleteDailyLog = async (index) => {
+  try {
+    await ElMessageBox.confirm('确定删除这条勘探记录吗？', '提示', { type: 'warning' })
+    const cp = { ...projectData.value.constructionProgress }
+    const dailyLogs = [...(cp.dailyLogs || [])]
+    const deletedLog = dailyLogs[index]
+    dailyLogs.splice(index, 1)
+
+    // 重新计算已勘探面积
+    const totalArea = cp.totalArea || projectData.value.area
+    const newExplored = dailyLogs.reduce((sum, log) => sum + (log.area || 0), 0)
+    const newProgress = totalArea > 0 ? Math.min(100, Math.round((newExplored / totalArea) * 100)) : 0
+
+    await updateProject(projectId, {
+      constructionProgress: {
+        ...cp,
+        dailyLogs,
+        exploredArea: newExplored,
+        surveyProgress: newProgress
+      }
+    })
+    ElMessage.success('删除成功')
+    fetchProjectDetail()
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error('删除失败')
+    }
+  }
 }
 
 // 添加一条勘探记录行
@@ -192,7 +307,6 @@ const hasImages = (log) => {
 
 // 提交每日勘探记录
 const handleSubmitDailyLog = async () => {
-  // 校验所有条目
   const validEntries = dailyLogEntries.value.filter(e => e.date && e.area)
   if (validEntries.length === 0) {
     ElMessage.warning('请至少填写一条日期和勘探面积')
@@ -201,25 +315,38 @@ const handleSubmitDailyLog = async () => {
 
   const cp = projectData.value.constructionProgress
   const totalArea = cp?.totalArea || projectData.value.area
-  const currentExplored = cp?.exploredArea || 0
-
-  // 计算本次录入的总面积
-  const totalEntryArea = validEntries.reduce((sum, e) => sum + e.area, 0)
-  const newExplored = currentExplored + totalEntryArea
-  const newProgress = Math.min(100, Math.round((newExplored / totalArea) * 100))
-
-  // 更新每日日志
-  const dailyLogs = cp?.dailyLogs || []
+  const dailyLogs = [...(cp?.dailyLogs || [])]
   const entryImages = [...dailyLogForm.value.images]
-  validEntries.forEach(entry => {
-    dailyLogs.push({
+
+  const isEdit = dailyLogEditIndex.value >= 0
+
+  if (isEdit) {
+    // 编辑模式：替换原有记录
+    const oldLog = dailyLogs[dailyLogEditIndex.value]
+    const entry = validEntries[0]
+    dailyLogs[dailyLogEditIndex.value] = {
       date: entry.date,
       area: entry.area,
       remark: dailyLogForm.value.remark,
-      operator: '当前用户',
+      operator: oldLog.operator || '当前用户',
       images: entryImages
+    }
+  } else {
+    // 新增模式
+    validEntries.forEach(entry => {
+      dailyLogs.push({
+        date: entry.date,
+        area: entry.area,
+        remark: dailyLogForm.value.remark,
+        operator: '当前用户',
+        images: entryImages
+      })
     })
-  })
+  }
+
+  // 重新计算已勘探面积
+  const newExplored = dailyLogs.reduce((sum, log) => sum + (log.area || 0), 0)
+  const newProgress = totalArea > 0 ? Math.min(100, Math.round((newExplored / totalArea) * 100)) : 0
 
   try {
     await updateProject(projectId, {
@@ -231,11 +358,11 @@ const handleSubmitDailyLog = async () => {
         dailyLogs: dailyLogs
       }
     })
-    ElMessage.success(`已添加 ${validEntries.length} 条勘探记录`)
+    ElMessage.success(isEdit ? '勘探记录已更新' : `已添加 ${validEntries.length} 条勘探记录`)
     dailyLogVisible.value = false
     fetchProjectDetail()
   } catch (error) {
-    ElMessage.error('添加失败')
+    ElMessage.error(isEdit ? '更新失败' : '添加失败')
   }
 }
 
@@ -249,14 +376,113 @@ const formatDate = (dateStr) => {
 const currentProgress = computed(() => {
   if (!projectData.value?.constructionProgress) return 0
   const cp = projectData.value.constructionProgress
-  if (cp.surveyProgress) return cp.surveyProgress
+  if (cp.surveyProgress !== null && cp.surveyProgress !== undefined) return cp.surveyProgress
   const total = cp.totalArea || projectData.value.area || 1
   const explored = cp.exploredArea || 0
   return Math.min(100, Math.round((explored / total) * 100))
 })
 
+// 生成项目简报
+const reportDialogVisible = ref(false)
+const reportContent = ref('')
+
+const generateReport = () => {
+  const d = projectData.value
+  if (!d) return
+
+  const cp = d.constructionProgress || {}
+  const bp = d.businessProgress || {}
+  const dailyLogs = cp.dailyLogs || []
+  const totalArea = cp.totalArea || d.area || 0
+  const exploredArea = cp.exploredArea || 0
+  const progress = currentProgress.value
+
+  // 阶段名称映射（10子阶段）
+  const phaseNames = {}
+  PROJECT_PHASES.forEach(p => { phaseNames[p.id] = p.name })
+  const urgencyNames = { 1: '普通', 2: '重要', 3: '紧急' }
+
+  // 联系人信息
+  const contacts = []
+  if (d.entrustingContactName || d.entrustingUnit) {
+    contacts.push(`委托单位联系人：${d.entrustingContactName || d.entrustingUnit}${d.entrustingContactPhone ? ' ' + d.entrustingContactPhone : ''}`)
+  }
+  if (d.localHeritageContactName || d.localHeritageOffice) {
+    contacts.push(`地方文保部门联系人：${d.localHeritageContactName || d.localHeritageOffice}${d.localHeritageContactPhone ? ' ' + d.localHeritageContactPhone : ''}`)
+  }
+  if (d.teamLeaderContactName || d.teamLeader) {
+    contacts.push(`领队联系人：${d.teamLeaderContactName || d.teamLeader}${d.teamLeaderContactPhone ? ' ' + d.teamLeaderContactPhone : ''}`)
+  }
+
+  // 日志摘要
+  const logSummary = dailyLogs.length > 0
+    ? dailyLogs.map((log, i) => `  ${i + 1}. ${log.date}  面积：${log.area}m²${log.remark ? '  备注：' + log.remark : ''}`).join('\n')
+    : '  暂无勘探日志'
+
+  // 最近一次勘探
+  const lastLog = dailyLogs.length > 0 ? dailyLogs[dailyLogs.length - 1] : null
+
+  const lines = [
+    `【${d.name || '未命名项目'}】项目进度简报`,
+    `生成时间：${new Date().toLocaleString('zh-CN')}`,
+    '',
+    '━━━ 基本信息 ━━━',
+    `项目类型：${d.typeName || d.type || '-'}`,
+    `所在区域：${d.formatRegion || '-'}`,
+    `详细地址：${d.address || '-'}`,
+    `勘探面积：${totalArea} m²`,
+    `紧急程度：${urgencyNames[d.urgency] || '普通'}`,
+    `当前阶段：${phaseNames[d.processPhase] || '-'}`,
+    '',
+    '━━━ 联系人信息 ━━━',
+    contacts.length > 0 ? contacts.join('\n') : '  暂无联系人信息',
+    '',
+    '━━━ 勘探进度 ━━━',
+    `完成进度：${progress}%`,
+    `已勘探面积：${exploredArea} m² / ${totalArea} m²`,
+    `勘探日志：共 ${dailyLogs.length} 条记录`,
+    lastLog ? `最近一次勘探：${lastLog.date}，面积 ${lastLog.area}m²` : '',
+    '',
+    '━━━ 勘探日志明细 ━━━',
+    logSummary,
+    '',
+    '',
+    '━━━ 关键时间节点 ━━━',
+    d.projectDispatchTime ? `项目下发：${d.projectDispatchTime}` : '',
+    d.contractSignTime ? `合同签订：${d.contractSignTime}` : '',
+    d.surveyStartTime ? `踏勘开始：${d.surveyStartTime}` : '',
+    d.constructionStartTime ? `进场勘探：${d.constructionStartTime}` : '',
+    d.reportSubmitTime ? `报告提交：${d.reportSubmitTime}` : '',
+    d.projectCompletionTime ? `项目完工：${d.projectCompletionTime}` : '',
+    d.projectAcceptanceTime ? `项目验收：${d.projectAcceptanceTime}` : '',
+    d.approvalTime ? `审批完成：${d.approvalTime}` : '',
+    d.invoiceTime ? `开票时间：${d.invoiceTime}` : '',
+    d.archiveTime ? `归档时间：${d.archiveTime}` : ''
+  ].filter(line => line !== '')
+
+  reportContent.value = lines.join('\n')
+  reportDialogVisible.value = true
+}
+
+const copyReport = async () => {
+  try {
+    await navigator.clipboard.writeText(reportContent.value)
+    ElMessage.success('简报已复制到剪贴板')
+  } catch {
+    // fallback
+    const textarea = document.createElement('textarea')
+    textarea.value = reportContent.value
+    document.body.appendChild(textarea)
+    textarea.select()
+    document.execCommand('copy')
+    document.body.removeChild(textarea)
+    ElMessage.success('简报已复制到剪贴板')
+  }
+}
+
 onMounted(() => {
   fetchProjectDetail()
+  fetchContactList()
 })
 
 // 流程阶段配置 - 使用ref保持响应性
@@ -319,6 +545,41 @@ const phases = ref([
   }
 ])
 
+// 时间线数据：合并阶段时间戳 + 事件
+const timelineEntries = computed(() => {
+  const d = projectData.value
+  if (!d) return []
+  const phaseMap = [
+    { field: 'projectDispatchTime', label: '项目下发', icon: '📋', color: '#0A84FF' },
+    { field: 'contractSignTime', label: '合同签订', icon: '📝', color: '#0A84FF' },
+    { field: 'surveyStartTime', label: '现场踏勘', icon: '🔍', color: '#30D158' },
+    { field: 'constructionStartTime', label: '进场勘探', icon: '⛏️', color: '#FF9F0A' },
+    { field: 'projectCompletionTime', label: '项目完工', icon: '✅', color: '#30D158' },
+    { field: 'projectAcceptanceTime', label: '项目验收', icon: '✔️', color: '#30D158' },
+    { field: 'reportSubmitTime', label: '报告提交', icon: '📄', color: '#BF5AF2' },
+    { field: 'approvalTime', label: '审核通过', icon: '📋', color: '#BF5AF2' },
+    { field: 'invoiceTime', label: '项目开票', icon: '💰', color: '#FF375F' },
+    { field: 'archiveTime', label: '归档完成', icon: '📦', color: '#8E8E93' }
+  ]
+  const entries = []
+  phaseMap.forEach(p => {
+    const date = d[p.field]
+    if (date) {
+      entries.push({
+        type: 'phase',
+        date,
+        label: p.label,
+        icon: p.icon,
+        color: p.color,
+        desc: `${p.label}日期`
+      })
+    }
+  })
+  // 按日期排序
+  entries.sort((a, b) => a.date.localeCompare(b.date))
+  return entries
+})
+
 // 获取阶段状态
 const getPhaseStatus = (phaseId) => {
   const currentPhase = projectData.value?.processPhase || 1
@@ -353,6 +614,7 @@ const toggleTask = (phaseId, taskId) => {
           <div class="header-actions">
             <template v-if="!isEditing">
               <el-button @click="handleBack">返回</el-button>
+              <el-button type="success" @click="generateReport">生成简报</el-button>
               <el-button type="primary" @click="handleEdit">编辑项目</el-button>
             </template>
             <template v-else>
@@ -439,6 +701,7 @@ const toggleTask = (phaseId, taskId) => {
               placeholder="选择日期"
               format="YYYY/MM/DD"
               value-format="YYYY-MM-DD"
+              :shortcuts="dateShortcuts"
               style="width: 100%"
             />
           </el-descriptions-item>
@@ -474,6 +737,7 @@ const toggleTask = (phaseId, taskId) => {
               placeholder="选择日期"
               format="YYYY/MM/DD"
               value-format="YYYY-MM-DD"
+              :shortcuts="dateShortcuts"
               style="width: 100%"
             />
           </el-descriptions-item>
@@ -511,84 +775,89 @@ const toggleTask = (phaseId, taskId) => {
               placeholder="选择日期"
               format="YYYY/MM/DD"
               value-format="YYYY-MM-DD"
+              :shortcuts="dateShortcuts"
               style="width: 100%"
             />
           </el-descriptions-item>
         </el-descriptions>
       </div>
 
-      <!-- 阶段时间编辑（甘特图用） -->
+      <!-- 阶段时间编辑 -->
       <div v-if="isEditing" class="detail-section">
-        <div class="section-title">阶段时间 <span class="section-subtitle">（用于甘特图展示）</span></div>
+        <div class="section-title">阶段时间</div>
         <el-descriptions :column="2" border>
-          <el-descriptions-item label="合同签订时间">
-            <el-date-picker
-              v-model="editFormData.contractSignTime"
-              type="date"
-              placeholder="选择日期"
-              format="YYYY/MM/DD"
-              value-format="YYYY-MM-DD"
-              style="width: 100%"
-            />
+          <el-descriptions-item label="项目下发日期">
+            <el-date-picker v-model="editFormData.projectDispatchTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
-          <el-descriptions-item label="现场踏勘时间">
-            <el-date-picker
-              v-model="editFormData.surveyStartTime"
-              type="date"
-              placeholder="选择日期"
-              format="YYYY/MM/DD"
-              value-format="YYYY-MM-DD"
-              style="width: 100%"
-            />
+          <el-descriptions-item label="合同签订日期">
+            <el-date-picker v-model="editFormData.contractSignTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
-          <el-descriptions-item label="进场勘探时间">
-            <el-date-picker
-              v-model="editFormData.constructionStartTime"
-              type="date"
-              placeholder="选择日期"
-              format="YYYY/MM/DD"
-              value-format="YYYY-MM-DD"
-              style="width: 100%"
-            />
+          <el-descriptions-item label="现场踏勘日期">
+            <el-date-picker v-model="editFormData.surveyStartTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
-          <el-descriptions-item label="报告提交时间">
-            <el-date-picker
-              v-model="editFormData.reportSubmitTime"
-              type="date"
-              placeholder="选择日期"
-              format="YYYY/MM/DD"
-              value-format="YYYY-MM-DD"
-              style="width: 100%"
-            />
+          <el-descriptions-item label="进场勘探日期">
+            <el-date-picker v-model="editFormData.constructionStartTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
-          <el-descriptions-item label="结款归档时间">
-            <el-date-picker
-              v-model="editFormData.archiveTime"
-              type="date"
-              placeholder="选择日期"
-              format="YYYY/MM/DD"
-              value-format="YYYY-MM-DD"
-              style="width: 100%"
-            />
+          <el-descriptions-item label="项目完工日期">
+            <el-date-picker v-model="editFormData.projectCompletionTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="项目验收日期">
+            <el-date-picker v-model="editFormData.projectAcceptanceTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="报告提交日期">
+            <el-date-picker v-model="editFormData.reportSubmitTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="审核通过日期">
+            <el-date-picker v-model="editFormData.approvalTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="项目开票日期">
+            <el-date-picker v-model="editFormData.invoiceTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="回款归档日期">
+            <el-date-picker v-model="editFormData.archiveTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
         </el-descriptions>
       </div>
 
-      <!-- 联络单位编辑 -->
+      <!-- 联络单位联系人编辑 -->
       <div v-if="isEditing" class="detail-section">
-        <div class="section-title">联络单位</div>
+        <div class="section-title">联络单位联系人</div>
         <el-descriptions :column="2" border>
-          <el-descriptions-item label="委托单位">
-            <el-input v-model="editFormData.entrustingUnit" placeholder="请输入委托单位" />
+          <el-descriptions-item label="委托单位联系人">
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <el-select v-model="editFormData.entrustingContactId" placeholder="从通讯录选择" clearable filterable style="width: 140px" @change="(val) => onContactSelect(val, 'entrusting')">
+                <el-option v-for="c in entrustingContacts" :key="c.contactId || c.id" :label="c.name" :value="c.contactId || c.id" />
+              </el-select>
+              <el-input v-model="editFormData.entrustingContactName" placeholder="姓名" style="flex: 1" />
+              <el-input v-model="editFormData.entrustingContactPhone" placeholder="电话" style="flex: 1" />
+            </div>
           </el-descriptions-item>
-          <el-descriptions-item label="地方文保所">
-            <el-input v-model="editFormData.localHeritageOffice" placeholder="请输入地方文保所" />
+          <el-descriptions-item label="地方文保部门联系人">
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <el-select v-model="editFormData.localHeritageContactId" placeholder="从通讯录选择" clearable filterable style="width: 140px" @change="(val) => onContactSelect(val, 'localHeritage')">
+                <el-option v-for="c in heritageContacts" :key="c.contactId || c.id" :label="c.name" :value="c.contactId || c.id" />
+              </el-select>
+              <el-input v-model="editFormData.localHeritageContactName" placeholder="姓名" style="flex: 1" />
+              <el-input v-model="editFormData.localHeritageContactPhone" placeholder="电话" style="flex: 1" />
+            </div>
           </el-descriptions-item>
-          <el-descriptions-item label="建设单位">
-            <el-input v-model="editFormData.constructionUnit" placeholder="请输入建设单位" />
+          <el-descriptions-item label="建设单位联系人">
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <el-select v-model="editFormData.constructionContactId" placeholder="从通讯录选择" clearable filterable style="width: 140px" @change="(val) => onContactSelect(val, 'construction')">
+                <el-option v-for="c in constructionContacts" :key="c.contactId || c.id" :label="c.name" :value="c.contactId || c.id" />
+              </el-select>
+              <el-input v-model="editFormData.constructionContactName" placeholder="姓名" style="flex: 1" />
+              <el-input v-model="editFormData.constructionContactPhone" placeholder="电话" style="flex: 1" />
+            </div>
           </el-descriptions-item>
-          <el-descriptions-item label="领队">
-            <el-input v-model="editFormData.teamLeader" placeholder="请输入领队" />
+          <el-descriptions-item label="领队联系人">
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <el-select v-model="editFormData.teamLeaderContactId" placeholder="从通讯录选择" clearable filterable style="width: 140px" @change="(val) => onContactSelect(val, 'teamLeader')">
+                <el-option v-for="c in thirdPartyContacts" :key="c.contactId || c.id" :label="c.name" :value="c.contactId || c.id" />
+              </el-select>
+              <el-input v-model="editFormData.teamLeaderContactName" placeholder="姓名" style="flex: 1" />
+              <el-input v-model="editFormData.teamLeaderContactPhone" placeholder="电话" style="flex: 1" />
+            </div>
           </el-descriptions-item>
         </el-descriptions>
       </div>
@@ -638,27 +907,26 @@ const toggleTask = (phaseId, taskId) => {
         </el-descriptions>
       </div>
 
-      <!-- 最新事件 -->
+      <!-- 项目时间线 -->
       <div class="detail-section">
-        <div class="section-title">最新事件</div>
-        <div v-if="projectData.landMassEventVO" class="latest-event">
-          <el-tag
-            :type="projectData.status ? 'primary' : 'danger'"
-            size="large"
-          >
-            {{ projectData.landMassEventVO.event }}
-          </el-tag>
-          <span v-if="projectData.landMassEventVO.progress !== null" class="event-detail">
-            进度: {{ projectData.landMassEventVO.progress }}%
-          </span>
-          <span v-if="projectData.landMassEventVO.paymentAmount !== null" class="event-detail">
-            付款: {{ projectData.landMassEventVO.paymentAmount }}元
-          </span>
-          <div v-if="projectData.landMassEventVO.remark" class="event-remark">
-            {{ projectData.landMassEventVO.remark }}
+        <div class="section-title">📅 项目时间线</div>
+        <div v-if="timelineEntries.length > 0" class="timeline">
+          <div v-for="(entry, idx) in timelineEntries" :key="idx" class="tl-item">
+            <div class="tl-dot" :style="{ background: entry.color }"></div>
+            <div v-if="idx < timelineEntries.length - 1" class="tl-line" :style="{ background: entry.color }"></div>
+            <div class="tl-content">
+              <div class="tl-header">
+                <span class="tl-icon">{{ entry.icon }}</span>
+                <span class="tl-label">{{ entry.label }}</span>
+                <span class="tl-date">{{ entry.date }}</span>
+              </div>
+              <div class="tl-desc">{{ entry.desc }}</div>
+            </div>
           </div>
         </div>
-        <el-empty v-else description="暂无事件记录" :image-size="60" />
+        <div v-else class="timeline-empty">
+          <span>暂无阶段时间记录，请先编辑项目信息</span>
+        </div>
       </div>
 
       <!-- 商务进度 -->
@@ -734,7 +1002,7 @@ const toggleTask = (phaseId, taskId) => {
         <!-- 每日勘探记录 -->
         <div v-if="projectData.constructionProgress?.dailyLogs?.length > 0" class="daily-logs">
           <div class="logs-title">勘探日志</div>
-          <el-table :data="projectData.constructionProgress.dailyLogs" border size="small">
+          <el-table :data="projectData.constructionProgress.dailyLogs" border size="small" max-height="400">
             <el-table-column prop="date" label="日期" width="120" />
             <el-table-column prop="area" label="勘探面积(m²)" width="120" />
             <el-table-column prop="remark" label="备注" min-width="150" show-overflow-tooltip />
@@ -754,63 +1022,60 @@ const toggleTask = (phaseId, taskId) => {
                 <span v-else>-</span>
               </template>
             </el-table-column>
+            <el-table-column label="操作" width="140" align="center">
+              <template #default="{ $index }">
+                <el-button type="primary" link size="small" @click="handleEditDailyLog($index)">编辑</el-button>
+                <el-button type="danger" link size="small" @click="handleDeleteDailyLog($index)">删除</el-button>
+              </template>
+            </el-table-column>
           </el-table>
         </div>
         <el-empty v-else-if="!projectData.constructionProgress" description="暂无施工进度信息" :image-size="60" />
       </div>
 
-      <!-- 联络单位 -->
+      <!-- 联络单位联系人 -->
       <div class="detail-section">
-        <div class="section-title">联络单位</div>
-        <el-descriptions :column="2" border>
-          <el-descriptions-item label="委托单位">
-            {{ projectData.entrustingUnit || '-' }}
-          </el-descriptions-item>
-          <el-descriptions-item label="地方文保所">
-            {{ projectData.localHeritageOffice || '-' }}
-          </el-descriptions-item>
-          <el-descriptions-item label="建设单位">
-            {{ projectData.constructionUnit || '-' }}
-          </el-descriptions-item>
-          <el-descriptions-item label="领队">
-            {{ projectData.teamLeader || '-' }}
-          </el-descriptions-item>
-        </el-descriptions>
+        <div class="section-title">联络单位联系人</div>
+        <el-table :data="contactTableData" border style="width: 100%">
+          <el-table-column prop="label" label="类型" width="180" />
+          <el-table-column prop="name" label="姓名" />
+          <el-table-column prop="phone" label="电话" width="180" />
+        </el-table>
       </div>
 
-      <!-- 阶段时间 -->
-      <div class="detail-section">
+      <!-- 阶段时间（仅编辑模式） -->
+      <div v-if="isEditing" class="detail-section">
         <div class="section-title">阶段时间</div>
         <el-descriptions :column="2" border>
-          <el-descriptions-item label="合同签订时间">
-            <template v-if="projectData.contractSignTime">
-              <el-tag type="info" size="small">{{ formatDate(projectData.contractSignTime) }}</el-tag>
-            </template>
-            <span v-else class="time-empty">未录入</span>
+          <el-descriptions-item label="项目下发日期">
+            <el-date-picker v-model="editFormData.projectDispatchTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
-          <el-descriptions-item label="现场踏勘时间">
-            <template v-if="projectData.surveyStartTime">
-              <el-tag type="info" size="small">{{ formatDate(projectData.surveyStartTime) }}</el-tag>
-            </template>
-            <span v-else class="time-empty">未录入</span>
+          <el-descriptions-item label="合同签订日期">
+            <el-date-picker v-model="editFormData.contractSignTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
-          <el-descriptions-item label="进场勘探时间">
-            <template v-if="projectData.constructionStartTime">
-              <el-tag type="info" size="small">{{ formatDate(projectData.constructionStartTime) }}</el-tag>
-            </template>
-            <span v-else class="time-empty">未录入</span>
+          <el-descriptions-item label="现场踏勘日期">
+            <el-date-picker v-model="editFormData.surveyStartTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
-          <el-descriptions-item label="报告提交时间">
-            <template v-if="projectData.reportSubmitTime">
-              <el-tag type="info" size="small">{{ formatDate(projectData.reportSubmitTime) }}</el-tag>
-            </template>
-            <span v-else class="time-empty">未录入</span>
+          <el-descriptions-item label="进场勘探日期">
+            <el-date-picker v-model="editFormData.constructionStartTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
-          <el-descriptions-item label="结款归档时间">
-            <template v-if="projectData.archiveTime">
-              <el-tag type="info" size="small">{{ formatDate(projectData.archiveTime) }}</el-tag>
-            </template>
-            <span v-else class="time-empty">未录入</span>
+          <el-descriptions-item label="项目完工日期">
+            <el-date-picker v-model="editFormData.projectCompletionTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="项目验收日期">
+            <el-date-picker v-model="editFormData.projectAcceptanceTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="报告提交日期">
+            <el-date-picker v-model="editFormData.reportSubmitTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="审核通过日期">
+            <el-date-picker v-model="editFormData.approvalTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="项目开票日期">
+            <el-date-picker v-model="editFormData.invoiceTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
+          </el-descriptions-item>
+          <el-descriptions-item label="回款归档日期">
+            <el-date-picker v-model="editFormData.archiveTime" type="date" placeholder="选择日期" format="YYYY/MM/DD" value-format="YYYY-MM-DD" style="width: 100%" />
           </el-descriptions-item>
         </el-descriptions>
       </div>
@@ -856,7 +1121,7 @@ const toggleTask = (phaseId, taskId) => {
     />
 
     <!-- 添加每日勘探记录弹窗 -->
-    <el-dialog v-model="dailyLogVisible" title="添加勘探记录" width="500px">
+    <el-dialog v-model="dailyLogVisible" :title="dailyLogEditIndex >= 0 ? '编辑勘探记录' : '添加勘探记录'" width="500px">
       <div class="daily-log-entries">
         <div v-for="(entry, index) in dailyLogEntries" :key="index" class="log-entry-row">
           <el-date-picker
@@ -865,6 +1130,7 @@ const toggleTask = (phaseId, taskId) => {
             placeholder="日期"
             format="YYYY/MM/DD"
             value-format="YYYY-MM-DD"
+            :shortcuts="dateShortcuts"
             style="width: 160px"
           />
           <el-input-number
@@ -924,6 +1190,15 @@ const toggleTask = (phaseId, taskId) => {
           style="width: 120px; height: 120px; margin: 8px; border-radius: 4px;"
         />
       </div>
+    </el-dialog>
+
+    <!-- 项目简报弹窗 -->
+    <el-dialog v-model="reportDialogVisible" title="项目进度简报" width="600px">
+      <pre style="white-space: pre-wrap; word-break: break-all; font-family: inherit; font-size: 14px; line-height: 1.8; max-height: 60vh; overflow-y: auto; padding: 16px; background: #f5f7fa; border-radius: 8px;">{{ reportContent }}</pre>
+      <template #footer>
+        <el-button @click="reportDialogVisible = false">关闭</el-button>
+        <el-button type="primary" @click="copyReport">复制简报</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -1261,4 +1536,50 @@ const toggleTask = (phaseId, taskId) => {
     }
   }
 }
+
+.timeline {
+  position: relative;
+  padding: 8px 0 8px 32px;
+}
+.tl-item {
+  position: relative;
+  padding-bottom: 24px;
+}
+.tl-item:last-child { padding-bottom: 0; }
+.tl-dot {
+  position: absolute;
+  left: -24px;
+  top: 4px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.15);
+  z-index: 1;
+}
+.tl-line {
+  position: absolute;
+  left: -18px;
+  top: 18px;
+  bottom: 0;
+  width: 2px;
+  opacity: 0.3;
+}
+.tl-item:last-child .tl-line { display: none; }
+.tl-content {
+  background: #f8f9fa;
+  border-radius: 8px;
+  padding: 10px 14px;
+  border: 1px solid #e8eaed;
+}
+.tl-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tl-icon { font-size: 16px; }
+.tl-label { font-size: 14px; font-weight: 600; color: #1f2937; }
+.tl-date { margin-left: auto; font-size: 12px; color: #86868b; font-family: monospace; }
+.tl-desc { font-size: 12px; color: #86868b; margin-top: 4px; }
+.timeline-empty { padding: 24px; text-align: center; color: #9ca3af; font-size: 14px; }
 </style>

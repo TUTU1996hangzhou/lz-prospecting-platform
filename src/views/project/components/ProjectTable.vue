@@ -1,5 +1,8 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { PROJECT_PHASES } from '../../../constants/project'
+
+const tableRef = ref(null)
 
 const props = defineProps({
   data: {
@@ -17,6 +20,10 @@ const props = defineProps({
   pagination: {
     type: Object,
     default: () => ({})
+  },
+  selection: {
+    type: Boolean,
+    default: false
   }
 })
 
@@ -29,25 +36,13 @@ const emit = defineEmits([
   'delete-project',
   'open-event',
   'open-attachment',
-  'archive-project'
+  'archive-project',
+  'selection-change'
 ])
 
-// 项目类型颜色映射
-const typeColorMap = {
-  'PROSPECTING': { bgc: '#ffb415', borderColor: '#ab7607' }
-}
-
 const getPhaseName = (phase) => {
-  const names = { 1: '合同签订', 2: '现场踏勘', 3: '进场勘探', 4: '报告审核', 5: '结款归档' }
-  return names[phase] || '未知'
-}
-
-const getTypeStyle = (type) => {
-  const style = typeColorMap[type] || { bgc: '#909399', borderColor: '#606266' }
-  return {
-    backgroundColor: style.bgc,
-    borderColor: style.borderColor
-  }
+  const sp = PROJECT_PHASES.find(p => p.id === phase)
+  return sp?.name || '未知'
 }
 
 const handleSortChange = (sortConfig) => {
@@ -82,6 +77,10 @@ const handleDeleteProject = (row) => {
   emit('delete-project', row)
 }
 
+const handleSelectionChange = (selection) => {
+  emit('selection-change', selection)
+}
+
 // 斑马纹样式
 const tableRowClassName = ({ rowIndex }) => {
   return rowIndex % 2 === 1 ? 'stripe-row' : ''
@@ -107,6 +106,7 @@ const cellStyle = ({ rowIndex }) => {
     <!-- 表格视图 -->
     <div v-if="viewMode === 'table'" class="table-view">
       <el-table
+        ref="tableRef"
         :data="data"
         :loading="loading"
         :row-class-name="tableRowClassName"
@@ -115,17 +115,10 @@ const cellStyle = ({ rowIndex }) => {
         border
         height="100%"
         @sort-change="handleSortChange"
+        @selection-change="handleSelectionChange"
       >
+        <el-table-column v-if="selection" type="selection" width="45" align="center" />
         <el-table-column type="index" label="序号" width="55" align="center" />
-
-        <el-table-column prop="type" label="类型" min-width="100" align="center" sortable="custom">
-          <template #default="{ row }">
-            <el-tag v-if="row.type" :style="getTypeStyle(row.type)">
-              {{ row.typeName || row.type }}
-            </el-tag>
-            <span v-else class="text-muted">未设置</span>
-          </template>
-        </el-table-column>
 
         <el-table-column prop="name" label="名称" min-width="250" sortable="custom">
           <template #default="{ row }">
@@ -167,7 +160,7 @@ const cellStyle = ({ rowIndex }) => {
 
         <el-table-column prop="teamLeader" label="领队" min-width="100">
           <template #default="{ row }">
-            {{ row.teamLeader || '-' }}
+            {{ row.teamLeaderContactName || row.teamLeader || '-' }}
           </template>
         </el-table-column>
 
@@ -227,9 +220,6 @@ const cellStyle = ({ rowIndex }) => {
           @click="handleViewDetail(item)"
         >
           <div class="card-header">
-            <el-tag v-if="item.type" :style="getTypeStyle(item.type)">
-              {{ item.typeName || item.type }}
-            </el-tag>
             <span
               v-if="item.urgency === 3"
               class="urgent-tag"
@@ -277,10 +267,12 @@ const cellStyle = ({ rowIndex }) => {
 <style scoped lang="scss">
 .table-container {
   background: #fff;
-  border-radius: 8px;
+  border-radius: 12px;
   padding: 20px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
-  height: calc(100vh - 380px);
+  border: 1px solid #E5E7EB;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -291,20 +283,46 @@ const cellStyle = ({ rowIndex }) => {
 
   :deep(.el-table) {
     height: 100%;
+
+    &::before, &::after {
+      display: none;
+    }
+
+    .el-table__header-wrapper th {
+      background: #F8FAFC !important;
+      color: #6B7280;
+      font-weight: 600;
+      font-size: 13px;
+      border-bottom: 1px solid #E5E7EB;
+    }
+
+    td {
+      border-bottom: 1px solid #F3F4F6;
+    }
+
+    .el-table__row:hover > td {
+      background: #EFF6FF !important;
+    }
+
+    .el-table__cell.gutter {
+      background: #fff;
+    }
   }
 }
 
 .project-name {
-  color: #2D5B99;
+  color: #2563EB;
   cursor: pointer;
+  font-weight: 500;
 
   &:hover {
+    color: #1D4ED8;
     text-decoration: underline;
   }
 }
 
 .text-muted {
-  color: #C0C4CC;
+  color: #D1D5DB;
 }
 
 .event-info {
@@ -314,25 +332,25 @@ const cellStyle = ({ rowIndex }) => {
 
   .event-tag {
     padding: 2px 8px;
-    border-radius: 4px;
-    background-color: #E8F3FF;
-    color: #2D5B99;
-    border: 1px solid #2D5B99;
+    border-radius: 6px;
+    background-color: #EFF6FF;
+    color: #2563EB;
+    border: none;
+    font-weight: 500;
 
     &.abnormal {
-      background-color: #FFF0F0;
-      color: #DC2626;
-      border-color: #DC2626;
+      background-color: #FEF2F2;
+      color: #EF4444;
     }
   }
 
   .event-progress {
-    color: #67C23A;
+    color: #10B981;
     font-weight: 600;
   }
 
   .event-payment {
-    color: #E6A23C;
+    color: #F59E0B;
     font-weight: 600;
   }
 }
@@ -344,13 +362,14 @@ const cellStyle = ({ rowIndex }) => {
 
   .unit-item {
     padding: 2px 8px;
-    background-color: #F5F7FA;
-    border-radius: 4px;
+    background: #F3F4F6;
+    border-radius: 6px;
     font-size: 12px;
+    color: #4B5563;
   }
 
   .unit-more {
-    color: #909399;
+    color: #9CA3AF;
     font-size: 12px;
   }
 }
@@ -376,15 +395,15 @@ const cellStyle = ({ rowIndex }) => {
 
 .grid-card {
   background: #fff;
-  border: 1px solid #E4E7ED;
-  border-radius: 8px;
-  padding: 16px;
+  border: 1px solid #E5E7EB;
+  border-radius: 12px;
+  padding: 20px;
   cursor: pointer;
-  transition: all 0.3s;
+  transition: all 0.2s ease;
 
   &:hover {
-    border-color: #165DFF;
-    box-shadow: 0 4px 12px rgba(22, 93, 255, 0.15);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+    border-color: #BFDBFE;
   }
 
   .card-header {
@@ -397,7 +416,7 @@ const cellStyle = ({ rowIndex }) => {
   .card-title {
     font-size: 16px;
     font-weight: 600;
-    color: #303133;
+    color: #111827;
     margin-bottom: 12px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -409,7 +428,7 @@ const cellStyle = ({ rowIndex }) => {
       display: flex;
       align-items: center;
       gap: 8px;
-      color: #606266;
+      color: #6B7280;
       font-size: 13px;
       margin-bottom: 8px;
     }
@@ -420,7 +439,7 @@ const cellStyle = ({ rowIndex }) => {
     justify-content: space-between;
     margin-top: 16px;
     padding-top: 16px;
-    border-top: 1px solid #F5F7FA;
+    border-top: 1px solid #F3F4F6;
   }
 }
 

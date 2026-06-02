@@ -120,6 +120,35 @@ export const mockDeleteProject = async (projectId) => {
   return mockResponse(null, '删除成功')
 }
 
+// 批量删除项目API
+export const mockBatchDeleteProjects = async (projectIds) => {
+  await delay()
+  if (!Array.isArray(projectIds) || projectIds.length === 0) {
+    return mockResponse(null, '请选择要删除的项目', 400)
+  }
+  return mockResponse({ deletedCount: projectIds.length }, `成功删除 ${projectIds.length} 个项目`)
+}
+
+// 批量归档项目API
+export const mockBatchArchiveProjects = async (projectIds) => {
+  await delay()
+  if (!Array.isArray(projectIds) || projectIds.length === 0) {
+    return mockResponse(null, '请选择要归档的项目', 400)
+  }
+  return mockResponse({ archivedCount: projectIds.length }, `成功归档 ${projectIds.length} 个项目`)
+}
+
+// 批量导出项目API
+export const mockBatchExportProjects = async (projectIds) => {
+  await delay()
+  if (!Array.isArray(projectIds) || projectIds.length === 0) {
+    return mockResponse(null, '请选择要导出的项目', 400)
+  }
+  const projects = mockProjectList.filter(p => projectIds.includes(p.projectId))
+  const csvContent = JSON.stringify(projects, null, 2)
+  return mockResponse({ data: csvContent, count: projects.length }, `成功导出 ${projects.length} 个项目`)
+}
+
 // 获取项目统计API
 export const mockGetProjectStatistics = async () => {
   await delay()
@@ -570,6 +599,9 @@ export default {
   mockCreateProject,
   mockUpdateProject,
   mockDeleteProject,
+  mockBatchDeleteProjects,
+  mockBatchArchiveProjects,
+  mockBatchExportProjects,
   mockGetProjectStatistics,
   mockGetUnitList,
   mockGetEventTypes,

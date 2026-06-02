@@ -15,6 +15,18 @@ export default defineConfig({
       }
     }
   },
+  build: {
+    minify: 'esbuild',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/element-plus')) return 'element-plus'
+          if (id.includes('node_modules/vue') || id.includes('node_modules/vue-router') || id.includes('node_modules/pinia') || id.includes('node_modules/@vueuse')) return 'vendor'
+        }
+      }
+    },
+    assetsInlineLimit: 4096
+  },
   test: {
     environment: 'jsdom',
     globals: true,

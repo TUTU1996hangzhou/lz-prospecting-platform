@@ -137,3 +137,40 @@ export function importProjects(formData, onUploadProgress) {
     onUploadProgress
   })
 }
+
+// 批量删除项目
+export function batchDeleteProjects(projectIds) {
+  if (USE_MOCK) {
+    return mockService.mockBatchDeleteProjects(projectIds)
+  }
+  return request({
+    url: '/api/projects/batch-delete',
+    method: 'post',
+    data: { projectIds }
+  })
+}
+
+// 批量归档项目
+export function batchArchiveProjects(projectIds) {
+  if (USE_MOCK) {
+    return mockService.mockBatchArchiveProjects(projectIds)
+  }
+  return request({
+    url: '/api/projects/batch-archive',
+    method: 'post',
+    data: { projectIds }
+  })
+}
+
+// 批量导出项目
+export function batchExportProjects(projectIds) {
+  if (USE_MOCK) {
+    return mockService.mockBatchExportProjects(projectIds)
+  }
+  return request({
+    url: '/api/projects/batch-export',
+    method: 'post',
+    data: { projectIds },
+    responseType: 'blob'
+  })
+}

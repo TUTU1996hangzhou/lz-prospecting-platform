@@ -12,7 +12,7 @@ import {
   verifyAttachmentWithClient
 } from '../api/attachment'
 import { MATERIAL_LIST, ATTACHMENT_VERSION, ALLOWED_FILE_TYPES, FILE_SIZE_LIMITS, IMAGE_COMPRESS_CONFIG } from '../constants/project'
-import { formatFileSize, formatDateTime, isImageFile, isPdfFile, downloadFile, computeMD5 } from '../utils/file'
+import { formatFileSize, formatDateTime, isImageFile, isPdfFile, downloadFile, computeSHA256 as computeMD5 } from '../utils/file'
 import FilePreview from './FilePreview.vue'
 
 const props = defineProps({
@@ -292,47 +292,57 @@ const compressImage = async (file) => {
     const img = new Image()
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d')
+    const objectUrl = URL.createObjectURL(file)
 
     img.onload = () => {
-      // 计算压缩后的尺寸
-      let { width, height } = img
-      const { maxWidth, maxHeight, quality } = IMAGE_COMPRESS_CONFIG
+      try {
+        // 计算压缩后的尺寸
+        let { width, height } = img
+        const { maxWidth, maxHeight, quality } = IMAGE_COMPRESS_CONFIG
 
-      if (width > maxWidth) {
-        height = (height * maxWidth) / width
-        width = maxWidth
-      }
-      if (height > maxHeight) {
-        width = (width * maxHeight) / height
-        height = maxHeight
-      }
+        if (width > maxWidth) {
+          height = (height * maxWidth) / width
+          width = maxWidth
+        }
+        if (height > maxHeight) {
+          width = (width * maxHeight) / height
+          height = maxHeight
+        }
 
-      canvas.width = width
-      canvas.height = height
+        canvas.width = width
+        canvas.height = height
 
-      // 绘制并压缩
-      ctx.drawImage(img, 0, 0, width, height)
+        // 绘制并压缩
+        ctx.drawImage(img, 0, 0, width, height)
 
-      canvas.toBlob(
-        (blob) => {
-          if (blob) {
-            // 如果压缩后更大，使用原文件
-            if (blob.size >= file.size) {
-              resolve(file)
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl)
+            if (blob) {
+              // 如果压缩后更大，使用原文件
+              if (blob.size >= file.size) {
+                resolve(file)
+              } else {
+                resolve(new File([blob], file.name, { type: file.type }))
+              }
             } else {
-              resolve(new File([blob], file.name, { type: file.type }))
+              reject(new Error('压缩失败'))
             }
-          } else {
-            reject(new Error('压缩失败'))
-          }
-        },
-        'image/jpeg',
-        IMAGE_COMPRESS_CONFIG.quality
-      )
+          },
+          'image/jpeg',
+          IMAGE_COMPRESS_CONFIG.quality
+        )
+      } catch (e) {
+        URL.revokeObjectURL(objectUrl)
+        reject(e)
+      }
     }
 
-    img.onerror = () => reject(new Error('图片加载失败'))
-    img.src = URL.createObjectURL(file)
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl)
+      reject(new Error('图片加载失败'))
+    }
+    img.src = objectUrl
   })
 }
 
@@ -387,9 +397,9 @@ const handlePreview = (file) => {
     return
   }
 
-  // 如果是Mock模式，显示提示
-  if (!file.downloadUrl || file.downloadUrl.startsWith('/api')) {
-    ElMessage.info('预览功能需要在真实API环境下使用')
+  // 没有下载URL时无法预览
+  if (!file.downloadUrl) {
+    ElMessage.info('文件URL不可用，无法预览')
     return
   }
 
