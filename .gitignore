@@ -38,3 +38,4 @@ backend/src/data.db
 *.zip
 *.tar
 *.tar.gz
+.workbuddy
