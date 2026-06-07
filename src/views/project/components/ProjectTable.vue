@@ -1,3 +1,4 @@
+<!-- 项目表格组件 — 表格/网格双视图切换 + 分页 -->
 <script setup>
 import { computed, ref } from 'vue'
 import { PROJECT_PHASES } from '../../../constants/project'
@@ -86,18 +87,16 @@ const tableRowClassName = ({ rowIndex }) => {
   return rowIndex % 2 === 1 ? 'stripe-row' : ''
 }
 
-// 表头样式
+// 表头样式（交给 CSS 控制，此处仅保留 fontWeight）
 const headerCellStyle = () => {
   return {
-    backgroundColor: '#F5F7FA',
-    color: '#303133',
-    fontWeight: 600
+    fontWeight: 700
   }
 }
 
-// 行样式
-const cellStyle = ({ rowIndex }) => {
-  return rowIndex % 2 === 1 ? { backgroundColor: '#FAFAFA' } : {}
+// 行样式（透明，交给全局暗/亮主题）
+const cellStyle = () => {
+  return {}
 }
 </script>
 
@@ -149,12 +148,6 @@ const cellStyle = ({ rowIndex }) => {
                 {{ row.landMassEventVO.paymentAmount }}元
               </span>
             </div>
-          </template>
-        </el-table-column>
-
-        <el-table-column prop="entrustingUnit" label="委托单位" min-width="150">
-          <template #default="{ row }">
-            {{ row.entrustingUnit || '-' }}
           </template>
         </el-table-column>
 
@@ -266,11 +259,15 @@ const cellStyle = ({ rowIndex }) => {
 
 <style scoped lang="scss">
 .table-container {
-  background: #fff;
-  border-radius: 12px;
-  padding: 20px;
-  border: 1px solid #E5E7EB;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  background: hsl(0 0% 100% / 0.48);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border: 1px solid hsl(0 0% 100% / 0.55);
+  border-radius: 20px;
+  padding: 24px;
+  box-shadow:
+    0 4px 16px hsl(0 0% 0% / 0.04),
+    inset 0 1px 0 0 hsl(0 0% 100% / 0.45);
   flex: 1;
   min-height: 0;
   display: flex;
@@ -289,40 +286,43 @@ const cellStyle = ({ rowIndex }) => {
     }
 
     .el-table__header-wrapper th {
-      background: #F8FAFC !important;
-      color: #6B7280;
-      font-weight: 600;
-      font-size: 13px;
-      border-bottom: 1px solid #E5E7EB;
+      background: hsl(230 15% 96% / 0.60) !important;
+      color: hsl(220 9% 46%);
+      font-weight: 700;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      border-bottom: 1px solid hsl(220 13% 91% / 0.5);
     }
 
     td {
-      border-bottom: 1px solid #F3F4F6;
+      border-bottom: 1px solid hsl(220 13% 91% / 0.35);
     }
 
     .el-table__row:hover > td {
-      background: #EFF6FF !important;
+      background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.04) !important;
     }
 
     .el-table__cell.gutter {
-      background: #fff;
+      background: transparent;
     }
   }
 }
 
 .project-name {
-  color: #2563EB;
+  color: hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) - 5%));
   cursor: pointer;
-  font-weight: 500;
+  font-weight: 600;
+  transition: color 0.2s ease;
 
   &:hover {
-    color: #1D4ED8;
+    color: hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) - 15%));
     text-decoration: underline;
   }
 }
 
 .text-muted {
-  color: #D1D5DB;
+  color: hsl(220 9% 72%);
 }
 
 .event-info {
@@ -331,27 +331,28 @@ const cellStyle = ({ rowIndex }) => {
   gap: 8px;
 
   .event-tag {
-    padding: 2px 8px;
-    border-radius: 6px;
-    background-color: #EFF6FF;
-    color: #2563EB;
+    padding: 3px 10px;
+    border-radius: 8px;
+    background-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.08);
+    color: hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) - 10%));
     border: none;
-    font-weight: 500;
+    font-weight: 600;
+    font-size: 12px;
 
     &.abnormal {
-      background-color: #FEF2F2;
-      color: #EF4444;
+      background-color: hsl(0 84% 60% / 0.08);
+      color: hsl(0 84% 50%);
     }
   }
 
   .event-progress {
-    color: #10B981;
-    font-weight: 600;
+    color: hsl(160 84% 39%);
+    font-weight: 700;
   }
 
   .event-payment {
-    color: #F59E0B;
-    font-weight: 600;
+    color: hsl(38 92% 50%);
+    font-weight: 700;
   }
 }
 
@@ -361,15 +362,16 @@ const cellStyle = ({ rowIndex }) => {
   gap: 4px;
 
   .unit-item {
-    padding: 2px 8px;
-    background: #F3F4F6;
-    border-radius: 6px;
+    padding: 3px 10px;
+    background: hsl(230 15% 96% / 0.6);
+    border-radius: 8px;
     font-size: 12px;
-    color: #4B5563;
+    color: hsl(220 9% 46%);
+    font-weight: 500;
   }
 
   .unit-more {
-    color: #9CA3AF;
+    color: hsl(220 9% 65%);
     font-size: 12px;
   }
 }
@@ -381,7 +383,7 @@ const cellStyle = ({ rowIndex }) => {
   gap: 4px;
 }
 
-// 网格视图
+// ========== 网格视图 ==========
 .grid-view {
   flex: 1;
   overflow-y: auto;
@@ -390,37 +392,46 @@ const cellStyle = ({ rowIndex }) => {
 .grid-content {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 16px;
+  gap: 20px;
 }
 
 .grid-card {
-  background: #fff;
-  border: 1px solid #E5E7EB;
-  border-radius: 12px;
-  padding: 20px;
+  background: hsl(0 0% 100% / 0.50);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  border: 1px solid hsl(0 0% 100% / 0.55);
+  border-radius: 20px;
+  padding: 24px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow:
+    0 2px 8px hsl(0 0% 0% / 0.04),
+    inset 0 1px 0 0 hsl(0 0% 100% / 0.40);
 
   &:hover {
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
-    border-color: #BFDBFE;
+    box-shadow:
+      0 12px 40px hsl(0 0% 0% / 0.08),
+      inset 0 1px 0 0 hsl(0 0% 100% / 0.40);
+    border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.20);
+    transform: translateY(-3px);
   }
 
   .card-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 12px;
+    margin-bottom: 14px;
   }
 
   .card-title {
     font-size: 16px;
-    font-weight: 600;
-    color: #111827;
-    margin-bottom: 12px;
+    font-weight: 700;
+    color: hsl(224 71% 4%);
+    margin-bottom: 14px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    letter-spacing: -0.01em;
   }
 
   .card-info {
@@ -428,18 +439,20 @@ const cellStyle = ({ rowIndex }) => {
       display: flex;
       align-items: center;
       gap: 8px;
-      color: #6B7280;
+      color: hsl(220 9% 55%);
       font-size: 13px;
       margin-bottom: 8px;
+
+      .el-icon { color: hsl(220 9% 65%); }
     }
   }
 
   .card-footer {
     display: flex;
     justify-content: space-between;
-    margin-top: 16px;
+    margin-top: 18px;
     padding-top: 16px;
-    border-top: 1px solid #F3F4F6;
+    border-top: 1px solid hsl(220 13% 91% / 0.4);
   }
 }
 
@@ -450,6 +463,22 @@ const cellStyle = ({ rowIndex }) => {
 .pagination-container {
   display: flex;
   justify-content: flex-end;
-  margin-top: 16px;
+  margin-top: 20px;
+}
+
+// ========== 暗色模式 ==========
+:global(html.dark) {
+  .table-container {
+    background: hsl(230 25% 14% / 0.55);
+    border-color: hsl(0 0% 100% / 0.06);
+  }
+
+  .grid-card {
+    background: hsl(230 25% 14% / 0.55);
+    border-color: hsl(0 0% 100% / 0.06);
+
+    .card-title { color: hsl(210 40% 98%); }
+    .card-info .info-item { color: hsl(218 18% 60%); }
+  }
 }
 </style>

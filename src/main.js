@@ -1,3 +1,7 @@
+/**
+ * 应用入口 — Vue3 + Pinia + Element Plus + Vue Router 启动配置
+ * 全局注册 Element Plus 中文语言包、Aurora Glass 主题样式
+ */
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'

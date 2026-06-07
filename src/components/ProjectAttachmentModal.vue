@@ -1,3 +1,4 @@
+<!-- 附件管理弹窗 — 上传/下载/删除/验证/归档打包，含图片压缩+MD5校验 -->
 <script setup>
 import { ref, watch, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -697,13 +698,14 @@ const handleVerifyWithMD5 = async (file) => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 16px 20px;
-  border-bottom: 1px solid #E4E7ED;
+  padding: 16px 24px;
+  border-bottom: 1px solid hsl(0 0% 100% / 0.40);
+  background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.05);
 
   .modal-title {
     font-size: 16px;
     font-weight: 600;
-    color: #303133;
+    color: hsl(var(--foreground));
   }
 
   .modal-controls {
@@ -719,30 +721,35 @@ const handleVerifyWithMD5 = async (file) => {
 
 .category-nav {
   width: 220px;
-  background: #fff;
-  border-right: 1px solid #E4E7ED;
+  background: hsl(0 0% 100% / 0.45);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border-right: 1px solid hsl(0 0% 100% / 0.45);
   flex-shrink: 0;
 
   .nav-title {
     padding: 16px;
     font-size: 14px;
     font-weight: 600;
-    color: #303133;
-    border-bottom: 1px solid #E4E7ED;
+    color: hsl(var(--foreground));
+    border-bottom: 1px solid hsl(0 0% 100% / 0.40);
   }
 
   :deep(.el-menu) {
     border-right: none;
+    background: transparent;
   }
 
   :deep(.el-menu-item) {
+    transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+
     &.is-active {
-      background-color: #E8F3FF;
-      color: #2D5B99;
+      background-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+      color: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
     }
 
     &:hover {
-      background-color: #F5F7FA;
+      background-color: hsl(0 0% 100% / 0.35);
     }
   }
 }
@@ -752,15 +759,18 @@ const handleVerifyWithMD5 = async (file) => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #F5F7FA;
+  background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.02);
 }
 
 .table-toolbar {
   padding: 16px 20px;
-  background: #fff;
-  border-bottom: 1px solid #E4E7ED;
+  background: hsl(0 0% 100% / 0.40);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  border-bottom: 1px solid hsl(0 0% 100% / 0.40);
   display: flex;
   gap: 12px;
+  box-shadow: var(--glass-inner-glow);
 }
 
 .attachment-table-container {
@@ -769,7 +779,8 @@ const handleVerifyWithMD5 = async (file) => {
   overflow: hidden;
 
   :deep(.el-table) {
-    background: #fff;
+    border-radius: 16px;
+    overflow: hidden;
   }
 }
 
@@ -779,7 +790,11 @@ const handleVerifyWithMD5 = async (file) => {
   gap: 8px;
 
   .type-name {
-    color: #303133;
+    color: hsl(var(--foreground));
+  }
+
+  .el-icon {
+    color: hsl(var(--muted-foreground));
   }
 }
 
@@ -793,17 +808,28 @@ const handleVerifyWithMD5 = async (file) => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px;
-  background: #F5F7FA;
-  border-radius: 4px;
+  padding: 10px 12px;
+  background: hsl(0 0% 100% / 0.40);
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  border: 1px solid hsl(0 0% 100% / 0.45);
+  border-radius: 10px;
+  box-shadow: var(--glass-inner-glow);
+  transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+
+  &:hover {
+    box-shadow: var(--shadow-glass-hover), var(--glass-inner-glow);
+    transform: translateY(-1px);
+  }
 
   .file-name {
-    color: #2D5B99;
+    color: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
     cursor: pointer;
     flex: 1;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-weight: 500;
 
     &:hover {
       text-decoration: underline;
@@ -818,8 +844,9 @@ const handleVerifyWithMD5 = async (file) => {
 }
 
 .no-file {
-  color: #C0C4CC;
+  color: hsl(var(--muted-foreground));
   font-size: 13px;
+  opacity: 0.7;
 }
 
 .upload-btn {
@@ -828,11 +855,14 @@ const handleVerifyWithMD5 = async (file) => {
 }
 
 .upload-progress-item {
-  padding: 8px;
-  background: linear-gradient(135deg, #F0F5FF 0%, #F8F9FB 100%);
-  border-radius: 6px;
-  border: 1px solid #D6E4FF;
+  padding: 10px 12px;
+  background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.06);
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  border-radius: 10px;
+  border: 1px solid hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.15);
   margin-top: 4px;
+  box-shadow: var(--glass-inner-glow);
 
   .upload-progress-info {
     display: flex;
@@ -842,7 +872,7 @@ const handleVerifyWithMD5 = async (file) => {
 
     .upload-file-name {
       font-size: 13px;
-      color: #303133;
+      color: hsl(var(--foreground));
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -853,17 +883,17 @@ const handleVerifyWithMD5 = async (file) => {
     .upload-percent {
       font-size: 12px;
       font-weight: 600;
-      color: #2D5B99;
+      color: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
       flex-shrink: 0;
     }
   }
 
   :deep(.el-progress-bar__outer) {
-    border-radius: 3px;
+    border-radius: 9999px;
   }
 
   :deep(.el-progress-bar__inner) {
-    border-radius: 3px;
+    border-radius: 9999px;
     transition: width 0.3s ease;
   }
 }
@@ -873,13 +903,92 @@ const handleVerifyWithMD5 = async (file) => {
   bottom: 20px;
   right: 20px;
   padding: 12px 20px;
-  background: #fff;
-  border: 1px solid #E4E7ED;
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  background: hsl(0 0% 100% / 0.65);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 1px solid hsl(0 0% 100% / 0.55);
+  border-radius: 14px;
+  box-shadow: var(--shadow-glass), var(--glass-inner-glow);
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #606266;
+  color: hsl(var(--foreground));
+  font-weight: 500;
+}
+
+/* Dark mode overrides */
+:global(html.dark) {
+  .modal-header {
+    border-bottom-color: hsl(230 20% 22%);
+    background: hsl(230 25% 12% / 0.50);
+
+    .modal-title {
+      color: hsl(210 40% 98%);
+    }
+  }
+
+  .category-nav {
+    background: hsl(230 25% 12% / 0.60);
+    border-right-color: hsl(230 20% 20%);
+
+    .nav-title {
+      color: hsl(210 40% 98%);
+      border-bottom-color: hsl(230 20% 20%);
+    }
+
+    :deep(.el-menu-item) {
+      &.is-active {
+        background-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.15);
+        color: hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) + 10%));
+      }
+
+      &:hover {
+        background-color: hsl(230 25% 18% / 0.50);
+      }
+    }
+  }
+
+  .attachment-main {
+    background: hsl(230 25% 10%);
+  }
+
+  .table-toolbar {
+    background: hsl(230 25% 14% / 0.50);
+    border-bottom-color: hsl(230 20% 20%);
+  }
+
+  .material-type {
+    .type-name {
+      color: hsl(210 30% 90%);
+    }
+  }
+
+  .file-item {
+    background: hsl(230 25% 14% / 0.50);
+    border-color: hsl(0 0% 100% / 0.06);
+
+    .file-name {
+      color: hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) + 12%));
+    }
+  }
+
+  .no-file {
+    color: hsl(218 18% 45%);
+  }
+
+  .upload-progress-item {
+    background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.08);
+    border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.20);
+
+    .upload-file-name {
+      color: hsl(210 30% 90%);
+    }
+  }
+
+  .uploading-indicator {
+    background: hsl(230 25% 14% / 0.80);
+    border-color: hsl(0 0% 100% / 0.08);
+    color: hsl(210 30% 90%);
+  }
 }
 </style>

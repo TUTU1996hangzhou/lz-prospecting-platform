@@ -117,6 +117,13 @@ export const mockUpdateProject = async (projectId, data) => {
 // 删除项目API
 export const mockDeleteProject = async (projectId) => {
   await delay()
+  const index = mockProjectList.findIndex(p => p.projectId === projectId)
+  if (index > -1) {
+    const project = mockProjectList.splice(index, 1)[0]
+    project.is_deleted = 1
+    project.deleted_at = new Date().toISOString()
+    mockDeletedProjects.push(project)
+  }
   return mockResponse(null, '删除成功')
 }
 
@@ -152,10 +159,23 @@ export const mockBatchExportProjects = async (projectIds) => {
 // 获取项目统计API
 export const mockGetProjectStatistics = async () => {
   await delay()
+  const phaseNames = { 1: '合同签订', 2: '现场踏勘', 3: '进场勘探', 4: '报告审核', 5: '结款归档' }
+  const phaseColors = { 1: '#2D5B99', 2: '#3A7D44', 3: '#D97706', 4: '#7C3AED', 5: '#10B981' }
+  const phaseCounts = {}
+  mockProjectList.forEach(p => {
+    const phase = p.processPhase || 1
+    phaseCounts[phase] = (phaseCounts[phase] || 0) + 1
+  })
+  const phaseStats = Object.entries(phaseNames).map(([id, name]) => ({
+    name,
+    count: phaseCounts[parseInt(id)] || 0,
+    color: phaseColors[parseInt(id)]
+  }))
   return mockResponse({
     total: mockProjectList.length,
     normal: mockProjectList.filter(p => p.status).length,
     abnormal: mockProjectList.filter(p => !p.status).length,
+    phaseStats,
     byType: PROJECT_TYPES.map(type => ({
       type: type.name,
       count: mockProjectList.filter(p => p.type === type.id).length
@@ -164,6 +184,14 @@ export const mockGetProjectStatistics = async () => {
 }
 
 // 获取联络单位列表API
+export const mockExportProjectList = async (params = {}) => {
+  await delay(500)
+  const blob = new Blob(['Mock Excel Content'], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  })
+  return blob
+}
+
 export const mockGetUnitList = async (keyword = '') => {
   await delay(200)
   let result = [...mockUnitList]
@@ -336,8 +364,9 @@ export const mockUpdateContact = async (id, data) => {
   const index = mockAddressBook.findIndex(c => c.id === id)
   if (index > -1) {
     mockAddressBook[index] = { ...mockAddressBook[index], ...data }
+    return mockResponse(mockAddressBook[index], '更新成功')
   }
-  return mockResponse(mockAddressBook[index], '更新成功')
+  return mockResponse(null, '联系人不存在', 404)
 }
 
 // 删除联系人
@@ -593,6 +622,236 @@ export const mockUnarchiveProject = async (projectId) => {
   return mockResponse(null, '取消归档成功')
 }
 
+// ============ 回收站相关 ============
+
+// 模拟已删除项目数据
+const mockDeletedProjects = []
+
+// 获取已删除项目列表
+export const mockGetDeletedProjects = async () => {
+  await delay()
+  return mockResponse([...mockDeletedProjects])
+}
+
+// 恢复已删除项目
+export const mockRestoreProject = async (projectId) => {
+  await delay()
+  const index = mockDeletedProjects.findIndex(p => p.id === projectId || p.projectId === projectId)
+  if (index > -1) {
+    const project = mockDeletedProjects.splice(index, 1)[0]
+    project.is_deleted = 0
+    project.deleted_at = null
+    mockProjectList.unshift(project)
+    return mockResponse(null, '项目已恢复')
+  }
+  return mockResponse(null, '项目不存在', 404)
+}
+
+// 永久删除项目
+export const mockPermanentDeleteProject = async (projectId) => {
+  await delay()
+  const index = mockDeletedProjects.findIndex(p => p.id === projectId || p.projectId === projectId)
+  if (index > -1) {
+    mockDeletedProjects.splice(index, 1)
+    return mockResponse(null, '项目已永久删除')
+  }
+  return mockResponse(null, '项目不存在', 404)
+}
+
+// ============ 字典管理相关 ============
+
+const mockDictionaries = {
+  '项目类型': [
+    { id: 'D001', label: '考古勘探项目', value: '考古勘探项目', sortOrder: 0 },
+    { id: 'D002', label: '考古发掘项目', value: '考古发掘项目', sortOrder: 1 },
+    { id: 'D003', label: '文物评估项目', value: '文物评估项目', sortOrder: 2 },
+    { id: 'D003B', label: '文物保护项目', value: '文物保护项目', sortOrder: 3 },
+    { id: 'D003C', label: '田野调查项目', value: '田野调查项目', sortOrder: 4 },
+    { id: 'D004', label: '其他项目', value: '其他项目', sortOrder: 5 }
+  ],
+  '项目阶段': [
+    { id: 'D039', label: '合同待签订', value: '1', sortOrder: 0 },
+    { id: 'D040', label: '踏勘待进行', value: '2', sortOrder: 1 },
+    { id: 'D041', label: '踏勘已完成', value: '3', sortOrder: 2 },
+    { id: 'D042', label: '进场待审批', value: '4', sortOrder: 3 },
+    { id: 'D043', label: '勘探进行中', value: '5', sortOrder: 4 },
+    { id: 'D044', label: '勘探已完成', value: '6', sortOrder: 5 },
+    { id: 'D045', label: '报告待审核', value: '7', sortOrder: 6 },
+    { id: 'D046', label: '报告已审批', value: '8', sortOrder: 7 },
+    { id: 'D047', label: '结款待完成', value: '9', sortOrder: 8 },
+    { id: 'D048', label: '已归档', value: '10', sortOrder: 9 }
+  ],
+  '项目状态': [
+    { id: 'D048A', label: '进行中', value: 'normal', sortOrder: 0 },
+    { id: 'D048B', label: '已完成', value: 'completed', sortOrder: 1 },
+    { id: 'D048C', label: '已归档', value: 'archived', sortOrder: 2 }
+  ],
+  '勘探状态': [
+    { id: 'D005', label: '准备进场', value: '准备进场', sortOrder: 0 },
+    { id: 'D006', label: '进行中', value: '进行中', sortOrder: 1 },
+    { id: 'D007', label: '暂停', value: '暂停', sortOrder: 2 },
+    { id: 'D008', label: '已完成', value: '已完成', sortOrder: 3 }
+  ],
+  '勘探方式': [
+    { id: 'D049', label: '物探', value: '物探', sortOrder: 0 },
+    { id: 'D050', label: '钻探', value: '钻探', sortOrder: 1 },
+    { id: 'D051', label: '坑探', value: '坑探', sortOrder: 2 },
+    { id: 'D052', label: '槽探', value: '槽探', sortOrder: 3 },
+    { id: 'D053', label: '综合勘探', value: '综合勘探', sortOrder: 4 },
+    { id: 'D054', label: '遥感勘探', value: '遥感勘探', sortOrder: 5 }
+  ],
+  '区域类型': [
+    { id: 'D009', label: '遗产区', value: '遗产区', sortOrder: 0 },
+    { id: 'D010', label: '缓冲区', value: '缓冲区', sortOrder: 1 },
+    { id: 'D011', label: '建设控制地带', value: '建设控制地带', sortOrder: 2 },
+    { id: 'D011B', label: '一般保护区', value: '一般保护区', sortOrder: 3 },
+    { id: 'D012', label: '其他区域', value: '其他区域', sortOrder: 4 }
+  ],
+  '联系人类型': [
+    { id: 'D013', label: '委托单位', value: '委托单位', sortOrder: 0 },
+    { id: 'D014', label: '地方文保部门', value: '地方文保部门', sortOrder: 1 },
+    { id: 'D015', label: '第三方单位', value: '第三方单位', sortOrder: 2 },
+    { id: 'D016', label: '建设单位', value: '建设单位', sortOrder: 3 },
+    { id: 'D016B', label: '监理单位', value: '监理单位', sortOrder: 4 }
+  ],
+  '紧急程度': [
+    { id: 'D017', label: '普通', value: '普通', sortOrder: 0 },
+    { id: 'D018', label: '紧急', value: '紧急', sortOrder: 1 },
+    { id: 'D019', label: '特急', value: '特急', sortOrder: 2 }
+  ],
+  '行政区域': [
+    { id: 'D020', label: '浙江省/杭州市', value: '浙江省/杭州市', sortOrder: 0 },
+    { id: 'D021', label: '浙江省/宁波市', value: '浙江省/宁波市', sortOrder: 1 },
+    { id: 'D022', label: '浙江省/温州市', value: '浙江省/温州市', sortOrder: 2 },
+    { id: 'D023', label: '浙江省/嘉兴市', value: '浙江省/嘉兴市', sortOrder: 3 },
+    { id: 'D024', label: '浙江省/湖州市', value: '浙江省/湖州市', sortOrder: 4 },
+    { id: 'D025', label: '浙江省/绍兴市', value: '浙江省/绍兴市', sortOrder: 5 },
+    { id: 'D026', label: '浙江省/金华市', value: '浙江省/金华市', sortOrder: 6 },
+    { id: 'D027', label: '浙江省/衢州市', value: '浙江省/衢州市', sortOrder: 7 },
+    { id: 'D028', label: '浙江省/台州市', value: '浙江省/台州市', sortOrder: 8 },
+    { id: 'D029', label: '浙江省/丽水市', value: '浙江省/丽水市', sortOrder: 9 },
+    { id: 'D030', label: '金华市/婺城区', value: '金华市/婺城区', sortOrder: 10 },
+    { id: 'D031', label: '金华市/金东区', value: '金华市/金东区', sortOrder: 11 },
+    { id: 'D032', label: '金华市/兰溪市', value: '金华市/兰溪市', sortOrder: 12 },
+    { id: 'D033', label: '金华市/义乌市', value: '金华市/义乌市', sortOrder: 13 },
+    { id: 'D034', label: '金华市/东阳市', value: '金华市/东阳市', sortOrder: 14 },
+    { id: 'D035', label: '金华市/永康市', value: '金华市/永康市', sortOrder: 15 },
+    { id: 'D036', label: '金华市/浦江县', value: '金华市/浦江县', sortOrder: 16 },
+    { id: 'D037', label: '金华市/武义县', value: '金华市/武义县', sortOrder: 17 },
+    { id: 'D038', label: '金华市/磐安县', value: '金华市/磐安县', sortOrder: 18 }
+  ],
+  '用地性质': [
+    { id: 'D060', label: '住宅用地', value: '住宅用地', sortOrder: 0 },
+    { id: 'D061', label: '商业用地', value: '商业用地', sortOrder: 1 },
+    { id: 'D062', label: '工业用地', value: '工业用地', sortOrder: 2 },
+    { id: 'D063', label: '公共服务用地', value: '公共服务用地', sortOrder: 3 },
+    { id: 'D064', label: '交通用地', value: '交通用地', sortOrder: 4 },
+    { id: 'D065', label: '农业用地', value: '农业用地', sortOrder: 5 },
+    { id: 'D066', label: '未利用地', value: '未利用地', sortOrder: 6 }
+  ],
+  '经费来源': [
+    { id: 'D070', label: '政府拨款', value: '政府拨款', sortOrder: 0 },
+    { id: 'D071', label: '企业出资', value: '企业出资', sortOrder: 1 },
+    { id: 'D072', label: '自筹资金', value: '自筹资金', sortOrder: 2 },
+    { id: 'D073', label: '专项基金', value: '专项基金', sortOrder: 3 },
+    { id: 'D074', label: '联合出资', value: '联合出资', sortOrder: 4 }
+  ],
+  '证件类型': [
+    { id: 'D080', label: '身份证', value: '身份证', sortOrder: 0 },
+    { id: 'D081', label: '营业执照', value: '营业执照', sortOrder: 1 },
+    { id: 'D082', label: '资质证书', value: '资质证书', sortOrder: 2 },
+    { id: 'D083', label: '考古许可证', value: '考古许可证', sortOrder: 3 },
+    { id: 'D084', label: '勘探资质证', value: '勘探资质证', sortOrder: 4 }
+  ],
+  '年代分类': [
+    { id: 'D090', label: '史前时期', value: '史前时期', sortOrder: 0 },
+    { id: 'D091', label: '夏商周', value: '夏商周', sortOrder: 1 },
+    { id: 'D092', label: '秦汉', value: '秦汉', sortOrder: 2 },
+    { id: 'D093', label: '魏晋南北朝', value: '魏晋南北朝', sortOrder: 3 },
+    { id: 'D094', label: '隋唐五代', value: '隋唐五代', sortOrder: 4 },
+    { id: 'D095', label: '宋元', value: '宋元', sortOrder: 5 },
+    { id: 'D096', label: '明清', value: '明清', sortOrder: 6 },
+    { id: 'D097', label: '近现代', value: '近现代', sortOrder: 7 }
+  ],
+  '文物保护级别': [
+    { id: 'D100', label: '全国重点文物保护单位', value: '全国重点文物保护单位', sortOrder: 0 },
+    { id: 'D101', label: '省级文物保护单位', value: '省级文物保护单位', sortOrder: 1 },
+    { id: 'D102', label: '市级文物保护单位', value: '市级文物保护单位', sortOrder: 2 },
+    { id: 'D103', label: '县级文物保护单位', value: '县级文物保护单位', sortOrder: 3 },
+    { id: 'D104', label: '未定级', value: '未定级', sortOrder: 4 }
+  ],
+  '地形地貌': [
+    { id: 'D110', label: '平原', value: '平原', sortOrder: 0 },
+    { id: 'D111', label: '丘陵', value: '丘陵', sortOrder: 1 },
+    { id: 'D112', label: '山地', value: '山地', sortOrder: 2 },
+    { id: 'D113', label: '河谷', value: '河谷', sortOrder: 3 },
+    { id: 'D114', label: '台地', value: '台地', sortOrder: 4 },
+    { id: 'D115', label: '盆地', value: '盆地', sortOrder: 5 }
+  ],
+  '勘探设备': [
+    { id: 'D120', label: '探地雷达', value: '探地雷达', sortOrder: 0 },
+    { id: 'D121', label: '磁力仪', value: '磁力仪', sortOrder: 1 },
+    { id: 'D122', label: '电阻率仪', value: '电阻率仪', sortOrder: 2 },
+    { id: 'D123', label: '钻机', value: '钻机', sortOrder: 3 },
+    { id: 'D124', label: '全站仪', value: '全站仪', sortOrder: 4 },
+    { id: 'D125', label: 'RTK定位仪', value: 'RTK定位仪', sortOrder: 5 },
+    { id: 'D126', label: '无人机', value: '无人机', sortOrder: 6 },
+    { id: 'D127', label: '三维扫描仪', value: '三维扫描仪', sortOrder: 7 }
+  ]
+}
+
+export const mockGetDictionaries = async () => {
+  await delay()
+  return mockResponse({ ...mockDictionaries })
+}
+
+export const mockGetDictionaryByType = async (dictType) => {
+  await delay()
+  return mockResponse(mockDictionaries[dictType] || [])
+}
+
+export const mockAddDictionaryItem = async (data) => {
+  await delay()
+  const { dictType, label, value } = data
+  if (!mockDictionaries[dictType]) mockDictionaries[dictType] = []
+  const newItem = { id: `D${Date.now()}`, label, value, sortOrder: mockDictionaries[dictType].length }
+  mockDictionaries[dictType].push(newItem)
+  return mockResponse(newItem, '添加成功')
+}
+
+export const mockUpdateDictionaryItem = async (id, data) => {
+  await delay()
+  for (const items of Object.values(mockDictionaries)) {
+    const item = items.find(i => i.id === id)
+    if (item) {
+      item.label = data.label
+      item.value = data.value
+      return mockResponse(item, '更新成功')
+    }
+  }
+  return mockResponse(null, '字典项不存在', 404)
+}
+
+export const mockDeleteDictionaryItem = async (id) => {
+  await delay()
+  for (const [type, items] of Object.entries(mockDictionaries)) {
+    const index = items.findIndex(i => i.id === id)
+    if (index > -1) {
+      items.splice(index, 1)
+      return mockResponse(null, '删除成功')
+    }
+  }
+  return mockResponse(null, '字典项不存在', 404)
+}
+
+export const mockUpdateDictionarySort = async (dictType, items) => {
+  await delay()
+  if (mockDictionaries[dictType]) {
+    mockDictionaries[dictType] = items.map((item, i) => ({ ...item, sortOrder: i }))
+  }
+  return mockResponse(null, '排序更新成功')
+}
+
 export default {
   mockGetProjectList,
   mockGetProjectDetail,
@@ -602,6 +861,7 @@ export default {
   mockBatchDeleteProjects,
   mockBatchArchiveProjects,
   mockBatchExportProjects,
+  mockExportProjectList,
   mockGetProjectStatistics,
   mockGetUnitList,
   mockGetEventTypes,
@@ -631,5 +891,14 @@ export default {
   mockResetPassword,
   mockArchiveProject,
   mockGetArchivedProjectList,
-  mockUnarchiveProject
+  mockUnarchiveProject,
+  mockGetDeletedProjects,
+  mockRestoreProject,
+  mockPermanentDeleteProject,
+  mockGetDictionaries,
+  mockGetDictionaryByType,
+  mockAddDictionaryItem,
+  mockUpdateDictionaryItem,
+  mockDeleteDictionaryItem,
+  mockUpdateDictionarySort
 }

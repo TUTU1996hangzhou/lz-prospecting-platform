@@ -254,6 +254,8 @@ const toProjectRow = (p) => {
     businessProgress,
     constructionProgress,
     isArchived: p.is_archived === 1,
+    isDeleted: p.is_deleted === 1,
+    deletedAt: p.deleted_at,
     // 阶段时间字段（甘特图用）
     contractSignTime: p.contract_sign_time,
     surveyStartTime: p.survey_start_time,
@@ -370,6 +372,39 @@ async function initDatabase() {
       name TEXT NOT NULL,
       role TEXT DEFAULT 'USER',
       created_at TEXT DEFAULT (datetime('now'))
+    )
+  `)
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS dictionaries (
+      id TEXT PRIMARY KEY,
+      dict_type TEXT NOT NULL,
+      label TEXT NOT NULL,
+      value TEXT NOT NULL,
+      sort_order INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(dict_type, value)
+    )
+  `)
+
+  // 字典类型的显示名称（可自定义覆盖默认key名）
+  db.run(`
+    CREATE TABLE IF NOT EXISTS dictionary_type_labels (
+      dict_type TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL
+    )
+  `)
+
+  // 操作日志表
+  db.run(`
+    CREATE TABLE IF NOT EXISTS operation_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      operator TEXT NOT NULL,
+      operation_type TEXT NOT NULL,
+      target_type TEXT,
+      description TEXT,
+      ip_address TEXT,
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
     )
   `)
 
@@ -515,43 +550,61 @@ async function initDatabase() {
     }
   })
 
+  // ============ 项目红线边界表 ============
+  db.run(`
+    CREATE TABLE IF NOT EXISTS project_boundaries (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      file_name TEXT,
+      geometry_json TEXT,
+      centroid_lat REAL,
+      centroid_lon REAL,
+      bounds TEXT,
+      color TEXT DEFAULT '#3388ff',
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    )
+  `)
+
   saveDatabase()
   console.log('Database initialized')
 }
-
-// ============ 项目红线边界表 ============
-try {
-  const infoStmt = db.prepare(`PRAGMA table_info(project_boundaries)`)
-  const existingCols = []
-  while (infoStmt.step()) {
-    existingCols.push(infoStmt.getAsObject().name)
-  }
-  infoStmt.free()
-  if (!existingCols.includes('id')) {
-    db.run(`
-      CREATE TABLE IF NOT EXISTS project_boundaries (
-        id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL,
-        file_name TEXT,
-        geometry_json TEXT,
-        centroid_lat REAL,
-        centroid_lon REAL,
-        bounds TEXT,
-        color TEXT DEFAULT '#3388ff',
-        created_at TEXT DEFAULT (datetime('now')),
-        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-      )
-    `)
-    saveDatabase()
-    console.log('project_boundaries 表已创建')
-  }
-  } catch (e) {}
 
 function saveDatabase() {
   if (db) {
     const data = db.export()
     fs.writeFileSync(DB_PATH, Buffer.from(data))
   }
+}
+
+// ============ 操作日志工具 ============
+
+/**
+ * 记录操作日志
+ * @param {string} operator 操作人
+ * @param {string} operationType 操作类型
+ * @param {string} targetType 操作对象类型
+ * @param {string} description 操作描述
+ * @param {string} ipAddress IP地址
+ */
+function logOperation(operator, operationType, targetType, description, ipAddress) {
+  try {
+    db.run(
+      'INSERT INTO operation_logs (operator, operation_type, target_type, description, ip_address) VALUES (?, ?, ?, ?, ?)',
+      [operator || 'system', operationType, targetType, description || '', ipAddress || '']
+    )
+    saveDatabase()
+  } catch (e) {
+    // 日志记录失败不影响主流程
+    console.error('操作日志记录失败:', e.message)
+  }
+}
+
+/**
+ * 从请求中安全获取操作人信息
+ */
+function getOperator(req) {
+  return req.user?.name || req.user?.username || 'unknown'
 }
 
 // ============ 项目类型API ============
@@ -694,9 +747,9 @@ app.get('/api/projects', (req, res) => {
 app.get('/api/statistics', (req, res) => {
   try {
     let total = 0, normal = 0
-    let stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0')
+    let stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0)')
     stmt.step(); total = stmt.getAsObject().count; stmt.free()
-    stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0 AND status = 1')
+    stmt = db.prepare('SELECT COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) AND status = 1')
     stmt.step(); normal = stmt.getAsObject().count; stmt.free()
     res.json({ code: 200, message: 'success', data: { total, normal, abnormal: total - normal } })
   } catch (error) {
@@ -709,7 +762,7 @@ app.get('/api/statistics', (req, res) => {
 app.get('/api/projects/export', (req, res) => {
   try {
     const XLSX = require('xlsx')
-    const stmt = db.prepare('SELECT * FROM projects WHERE is_archived = 0 ORDER BY created_at DESC')
+    const stmt = db.prepare('SELECT * FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) ORDER BY created_at DESC')
     const projects = []
     while (stmt.step()) {
       projects.push(toProjectRow(stmt.getAsObject()))
@@ -762,7 +815,14 @@ app.get('/api/projects/archived', (req, res) => {
       params.push(`%${keyword}%`)
     }
 
-    const countStmt = db.prepare('SELECT COUNT(*) as total FROM projects WHERE is_archived = 1')
+    let countSql = 'SELECT COUNT(*) as total FROM projects WHERE is_archived = 1'
+    const countParams = []
+    if (keyword) {
+      countSql += ' AND name LIKE ?'
+      countParams.push(`%${keyword}%`)
+    }
+    const countStmt = db.prepare(countSql)
+    if (countParams.length > 0) countStmt.bind(countParams)
     countStmt.step()
     const total = countStmt.getAsObject().total
     countStmt.free()
@@ -786,6 +846,23 @@ app.get('/api/projects/archived', (req, res) => {
   } catch (error) {
     console.error('Error:', error)
     res.status(500).json({ code: 500, message: '获取归档项目失败' })
+  }
+})
+
+// ========== 回收站 API（必须在 :id 路由之前） ==========
+
+// 获取已删除项目列表
+app.get('/api/projects/deleted', (req, res) => {
+  try {
+    const stmt = db.prepare('SELECT * FROM projects WHERE is_deleted = 1 ORDER BY deleted_at DESC')
+    const projects = []
+    while (stmt.step()) {
+      projects.push(toProjectRow(stmt.getAsObject()))
+    }
+    stmt.free()
+    res.json({ code: 200, message: 'success', data: projects })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '获取已删除项目失败' })
   }
 })
 
@@ -855,9 +932,18 @@ app.post('/api/projects', (req, res) => {
 
     db.run(sql, params)
 
-    // 同步联系人到通讯录
+    // 同步联系人到通讯录（去重：按姓名+电话匹配）
     const syncContact = (contactName, contactPhone, type) => {
       if (!contactName) return null
+      // 先查找是否已存在同名同电话的联系人
+      const findStmt = db.prepare('SELECT id FROM contacts WHERE name = ? AND (phone = ? OR (phone IS NULL AND ? IS NULL))')
+      findStmt.bind([contactName, contactPhone || null, contactPhone || null])
+      if (findStmt.step()) {
+        const existingId = findStmt.getAsObject().id
+        findStmt.free()
+        return existingId
+      }
+      findStmt.free()
       const newId = generateId()
       db.run('INSERT INTO contacts (id, name, phone, type) VALUES (?, ?, ?, ?)', [newId, contactName, contactPhone || null, type])
       return newId
@@ -881,6 +967,7 @@ app.post('/api/projects', (req, res) => {
     }
 
     saveDatabase()
+    logOperation(getOperator(req), 'CREATE', 'PROJECT', `创建项目: ${req.body.projectName || id}`, req.ip)
     res.json({ code: 200, message: '创建成功', data: { projectId: id } })
   } catch (error) {
     console.error('Create project error:', error)
@@ -945,7 +1032,7 @@ app.put('/api/projects/:id', (req, res) => {
     const sql = `UPDATE projects SET ${fields.join(', ')} WHERE id = ?`
     db.run(sql, params)
 
-    // 同步联系人到通讯录
+    // 同步联系人到通讯录（去重：按姓名+电话匹配）
     const syncContact = (contactId, contactName, contactPhone, type) => {
       if (!contactName && !contactPhone) return null
       if (contactId) {
@@ -953,7 +1040,15 @@ app.put('/api/projects/:id', (req, res) => {
         db.run('UPDATE contacts SET name = COALESCE(?, name), phone = COALESCE(?, phone) WHERE id = ?', [contactName || null, contactPhone || null, contactId])
         return contactId
       } else if (contactName) {
-        // 新建通讯录记录
+        // 先查找是否已存在同名同电话的联系人
+        const findStmt = db.prepare('SELECT id FROM contacts WHERE name = ? AND (phone = ? OR (phone IS NULL AND ? IS NULL))')
+        findStmt.bind([contactName, contactPhone || null, contactPhone || null])
+        if (findStmt.step()) {
+          const existingId = findStmt.getAsObject().id
+          findStmt.free()
+          return existingId
+        }
+        findStmt.free()
         const newId = generateId()
         db.run('INSERT INTO contacts (id, name, phone, type) VALUES (?, ?, ?, ?)', [newId, contactName, contactPhone || null, type])
         return newId
@@ -979,6 +1074,7 @@ app.put('/api/projects/:id', (req, res) => {
     }
 
     saveDatabase()
+    logOperation(getOperator(req), 'UPDATE', 'PROJECT', `更新项目: ${req.body.name || req.params.id}`, req.ip)
     res.json({ code: 200, message: '更新成功' })
   } catch (error) {
     console.error('Error:', error)
@@ -988,13 +1084,372 @@ app.put('/api/projects/:id', (req, res) => {
 
 app.delete('/api/projects/:id', (req, res) => {
   try {
+    // 检查项目是否存在
+    const checkStmt = db.prepare('SELECT id FROM projects WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)')
+    checkStmt.bind([req.params.id])
+    if (!checkStmt.step()) {
+      checkStmt.free()
+      return res.status(404).json({ code: 404, message: '项目不存在或已被删除' })
+    }
+    checkStmt.free()
     // 软删除：设置 is_deleted = 1 和 deleted_at 时间戳
     const now = dayjs().format('YYYY-MM-DD HH:mm:ss')
     db.run('UPDATE projects SET is_deleted = 1, deleted_at = ? WHERE id = ?', [now, req.params.id])
     saveDatabase()
+    logOperation(getOperator(req), 'DELETE', 'PROJECT', `删除项目(ID): ${req.params.id}`, req.ip)
     res.json({ code: 200, message: '删除成功' })
   } catch (error) {
     res.status(500).json({ code: 500, message: '删除失败' })
+  }
+})
+
+// 恢复已删除项目
+app.post('/api/projects/:id/restore', requireAdmin, (req, res) => {
+  try {
+    const stmt = db.prepare('SELECT id, name FROM projects WHERE id = ? AND is_deleted = 1')
+    const exists = stmt.step()
+    stmt.free()
+    if (!exists) {
+      return res.status(404).json({ code: 404, message: '项目不存在或未被删除' })
+    }
+    db.run('UPDATE projects SET is_deleted = 0, deleted_at = NULL WHERE id = ?', [req.params.id])
+    saveDatabase()
+    logOperation(getOperator(req), 'UPDATE', 'PROJECT', `恢复项目: ${req.params.id}`, req.ip)
+    res.json({ code: 200, message: '项目已恢复' })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '恢复项目失败' })
+  }
+})
+
+// 永久删除项目
+app.delete('/api/projects/:id/permanent', requireAdmin, (req, res) => {
+  try {
+    const stmt = db.prepare('SELECT id, name FROM projects WHERE id = ? AND is_deleted = 1')
+    const exists = stmt.step()
+    stmt.free()
+    if (!exists) {
+      return res.status(404).json({ code: 404, message: '项目不存在或未被删除' })
+    }
+    // 先删除关联数据
+    db.run('DELETE FROM attachments WHERE project_id = ?', [req.params.id])
+    db.run('DELETE FROM events WHERE project_id = ?', [req.params.id])
+    db.run('DELETE FROM project_boundaries WHERE project_id = ?', [req.params.id])
+    // 再删除项目本身
+    db.run('DELETE FROM projects WHERE id = ?', [req.params.id])
+    saveDatabase()
+    logOperation(getOperator(req), 'DELETE', 'PROJECT', `永久删除项目: ${req.params.id}`, req.ip)
+    res.json({ code: 200, message: '项目已永久删除' })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '永久删除失败' })
+  }
+})
+
+// ========== 字典管理 API ==========
+
+// 默认字典数据
+const DEFAULT_DICTIONARIES = {
+  '项目类型': [
+    { label: '考古勘探项目', value: '考古勘探项目' },
+    { label: '考古发掘项目', value: '考古发掘项目' },
+    { label: '文物评估项目', value: '文物评估项目' },
+    { label: '文物保护项目', value: '文物保护项目' },
+    { label: '田野调查项目', value: '田野调查项目' },
+    { label: '其他项目', value: '其他项目' }
+  ],
+  '项目阶段': [
+    { label: '合同待签订', value: '1' },
+    { label: '踏勘待进行', value: '2' },
+    { label: '踏勘已完成', value: '3' },
+    { label: '进场待审批', value: '4' },
+    { label: '勘探进行中', value: '5' },
+    { label: '勘探已完成', value: '6' },
+    { label: '报告待审核', value: '7' },
+    { label: '报告已审批', value: '8' },
+    { label: '结款待完成', value: '9' },
+    { label: '已归档', value: '10' }
+  ],
+  '项目状态': [
+    { label: '进行中', value: 'normal' },
+    { label: '已完成', value: 'completed' },
+    { label: '已归档', value: 'archived' }
+  ],
+  '勘探状态': [
+    { label: '准备进场', value: '准备进场' },
+    { label: '进行中', value: '进行中' },
+    { label: '暂停', value: '暂停' },
+    { label: '已完成', value: '已完成' }
+  ],
+  '勘探方式': [
+    { label: '物探', value: '物探' },
+    { label: '钻探', value: '钻探' },
+    { label: '坑探', value: '坑探' },
+    { label: '槽探', value: '槽探' },
+    { label: '综合勘探', value: '综合勘探' },
+    { label: '遥感勘探', value: '遥感勘探' }
+  ],
+  '区域类型': [
+    { label: '遗产区', value: '遗产区' },
+    { label: '缓冲区', value: '缓冲区' },
+    { label: '建设控制地带', value: '建设控制地带' },
+    { label: '一般保护区', value: '一般保护区' },
+    { label: '其他区域', value: '其他区域' }
+  ],
+  '联系人类型': [
+    { label: '委托单位', value: '委托单位' },
+    { label: '地方文保部门', value: '地方文保部门' },
+    { label: '第三方单位', value: '第三方单位' },
+    { label: '建设单位', value: '建设单位' },
+    { label: '监理单位', value: '监理单位' }
+  ],
+  '紧急程度': [
+    { label: '普通', value: '普通' },
+    { label: '紧急', value: '紧急' },
+    { label: '特急', value: '特急' }
+  ],
+  '行政区域': [
+    // 浙江省主要城市
+    { label: '浙江省/杭州市', value: '浙江省/杭州市' },
+    { label: '浙江省/宁波市', value: '浙江省/宁波市' },
+    { label: '浙江省/温州市', value: '浙江省/温州市' },
+    { label: '浙江省/嘉兴市', value: '浙江省/嘉兴市' },
+    { label: '浙江省/湖州市', value: '浙江省/湖州市' },
+    { label: '浙江省/绍兴市', value: '浙江省/绍兴市' },
+    { label: '浙江省/金华市', value: '浙江省/金华市' },
+    { label: '浙江省/衢州市', value: '浙江省/衢州市' },
+    { label: '浙江省/舟山市', value: '浙江省/舟山市' },
+    { label: '浙江省/台州市', value: '浙江省/台州市' },
+    { label: '浙江省/丽水市', value: '浙江省/丽水市' },
+    // 金华市区县
+    { label: '金华市/婺城区', value: '金华市/婺城区' },
+    { label: '金华市/金东区', value: '金华市/金东区' },
+    { label: '金华市/兰溪市', value: '金华市/兰溪市' },
+    { label: '金华市/义乌市', value: '金华市/义乌市' },
+    { label: '金华市/东阳市', value: '金华市/东阳市' },
+    { label: '金华市/永康市', value: '金华市/永康市' },
+    { label: '金华市/浦江县', value: '金华市/浦江县' },
+    { label: '金华市/武义县', value: '金华市/武义县' },
+    { label: '金华市/磐安县', value: '金华市/磐安县' },
+    // 杭州市区县
+    { label: '杭州市/余杭区', value: '杭州市/余杭区' },
+    { label: '杭州市/萧山区', value: '杭州市/萧山区' },
+    { label: '杭州市/临安区', value: '杭州市/临安区' }
+  ],
+  '用地性质': [
+    { label: '住宅用地', value: '住宅用地' },
+    { label: '商业用地', value: '商业用地' },
+    { label: '工业用地', value: '工业用地' },
+    { label: '公共服务用地', value: '公共服务用地' },
+    { label: '交通用地', value: '交通用地' },
+    { label: '农业用地', value: '农业用地' },
+    { label: '未利用地', value: '未利用地' }
+  ],
+  '经费来源': [
+    { label: '政府拨款', value: '政府拨款' },
+    { label: '企业出资', value: '企业出资' },
+    { label: '自筹资金', value: '自筹资金' },
+    { label: '专项基金', value: '专项基金' },
+    { label: '联合出资', value: '联合出资' }
+  ],
+  '证件类型': [
+    { label: '身份证', value: '身份证' },
+    { label: '营业执照', value: '营业执照' },
+    { label: '资质证书', value: '资质证书' },
+    { label: '考古许可证', value: '考古许可证' },
+    { label: '勘探资质证', value: '勘探资质证' }
+  ],
+  '年代分类': [
+    { label: '史前时期', value: '史前时期' },
+    { label: '夏商周', value: '夏商周' },
+    { label: '秦汉', value: '秦汉' },
+    { label: '魏晋南北朝', value: '魏晋南北朝' },
+    { label: '隋唐五代', value: '隋唐五代' },
+    { label: '宋元', value: '宋元' },
+    { label: '明清', value: '明清' },
+    { label: '近现代', value: '近现代' }
+  ],
+  '文物保护级别': [
+    { label: '全国重点文物保护单位', value: '全国重点文物保护单位' },
+    { label: '省级文物保护单位', value: '省级文物保护单位' },
+    { label: '市级文物保护单位', value: '市级文物保护单位' },
+    { label: '县级文物保护单位', value: '县级文物保护单位' },
+    { label: '未定级', value: '未定级' }
+  ],
+  '地形地貌': [
+    { label: '平原', value: '平原' },
+    { label: '丘陵', value: '丘陵' },
+    { label: '山地', value: '山地' },
+    { label: '河谷', value: '河谷' },
+    { label: '台地', value: '台地' },
+    { label: '盆地', value: '盆地' }
+  ],
+  '勘探设备': [
+    { label: '探地雷达', value: '探地雷达' },
+    { label: '磁力仪', value: '磁力仪' },
+    { label: '电阻率仪', value: '电阻率仪' },
+    { label: '钻机', value: '钻机' },
+    { label: '全站仪', value: '全站仪' },
+    { label: 'RTK定位仪', value: 'RTK定位仪' },
+    { label: '无人机', value: '无人机' },
+    { label: '三维扫描仪', value: '三维扫描仪' }
+  ]
+}
+
+// 初始化默认字典数据
+function initDefaultDictionaries() {
+  let order = 0
+  Object.entries(DEFAULT_DICTIONARIES).forEach(([dictType, items]) => {
+    // 只给空白类型填补默认值，已有数据的类型跳过（保留用户增删结果）
+    const checkStmt = db.prepare('SELECT COUNT(*) as count FROM dictionaries WHERE dict_type = ?')
+    checkStmt.bind([dictType])
+    let existingCount = 0
+    if (checkStmt.step()) {
+      existingCount = checkStmt.getAsObject().count
+    }
+    checkStmt.free()
+    if (existingCount > 0) return  // 该类型已有数据，跳过默认填充
+
+    items.forEach((item) => {
+      try {
+        db.run(
+          'INSERT INTO dictionaries (id, dict_type, label, value, sort_order) VALUES (?, ?, ?, ?, ?)',
+          [uuidv4(), dictType, item.label, item.value, order++]
+        )
+      } catch (e) { /* 忽略重复 */ }
+    })
+  })
+  saveDatabase()
+}
+
+// 获取所有字典（按类型分组）
+app.get('/api/dictionaries', (req, res) => {
+  try {
+    const stmt = db.prepare('SELECT * FROM dictionaries ORDER BY dict_type, sort_order, created_at')
+    const result = {}
+    while (stmt.step()) {
+      const row = stmt.getAsObject()
+      if (!result[row.dict_type]) result[row.dict_type] = []
+      result[row.dict_type].push({ id: row.id, label: row.label, value: row.value, sortOrder: row.sort_order })
+    }
+    stmt.free()
+    // 读取字典类型的自定义显示名称
+    const labelStmt = db.prepare('SELECT * FROM dictionary_type_labels')
+    const typeLabels = {}
+    while (labelStmt.step()) {
+      const row = labelStmt.getAsObject()
+      typeLabels[row.dict_type] = row.display_name
+    }
+    labelStmt.free()
+    res.json({ code: 200, data: result, typeLabels })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '获取字典失败' })
+  }
+})
+
+// 获取指定类型的字典
+app.get('/api/dictionaries/:type', (req, res) => {
+  try {
+    const stmt = db.prepare('SELECT * FROM dictionaries WHERE dict_type = ? ORDER BY sort_order, created_at')
+    stmt.bind([req.params.type])
+    const items = []
+    while (stmt.step()) {
+      const row = stmt.getAsObject()
+      items.push({ id: row.id, label: row.label, value: row.value, sortOrder: row.sort_order })
+    }
+    stmt.free()
+    res.json({ code: 200, data: items })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '获取字典失败' })
+  }
+})
+
+// 添加字典项
+app.post('/api/dictionaries', requireAdmin, (req, res) => {
+  try {
+    const { dictType, label, value } = req.body
+    if (!dictType || !label || !value) {
+      return res.status(400).json({ code: 400, message: '字典类型、标签和值不能为空' })
+    }
+    const id = uuidv4()
+    db.run(
+      'INSERT INTO dictionaries (id, dict_type, label, value, sort_order) VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM dictionaries WHERE dict_type = ?))',
+      [id, dictType, label, value, dictType]
+    )
+    saveDatabase()
+    res.json({ code: 200, data: { id, dictType, label, value }, message: '添加成功' })
+  } catch (error) {
+    if (error.message?.includes('UNIQUE')) {
+      return res.status(400).json({ code: 400, message: '该字典值已存在' })
+    }
+    res.status(500).json({ code: 500, message: '添加字典项失败' })
+  }
+})
+
+// 更新字典项
+app.put('/api/dictionaries/:id', requireAdmin, (req, res) => {
+  try {
+    const { label, value } = req.body
+    db.run('UPDATE dictionaries SET label = ?, value = ? WHERE id = ?', [label, value, req.params.id])
+    saveDatabase()
+    res.json({ code: 200, message: '更新成功' })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '更新字典项失败' })
+  }
+})
+
+// 删除字典项
+app.delete('/api/dictionaries/:id', requireAdmin, (req, res) => {
+  try {
+    db.run('DELETE FROM dictionaries WHERE id = ?', [req.params.id])
+    saveDatabase()
+    res.json({ code: 200, message: '删除成功' })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '删除字典项失败' })
+  }
+})
+
+// 批量更新字典排序
+app.put('/api/dictionaries/:type/sort', requireAdmin, (req, res) => {
+  try {
+    const { items } = req.body
+    if (!Array.isArray(items)) return res.status(400).json({ code: 400, message: '参数错误' })
+    items.forEach((item, index) => {
+      db.run('UPDATE dictionaries SET sort_order = ? WHERE id = ?', [index, item.id])
+    })
+    saveDatabase()
+    res.json({ code: 200, message: '排序更新成功' })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '排序更新失败' })
+  }
+})
+
+// 更新字典类型的显示名称
+app.put('/api/dictionaries/type-label/:type', requireAdmin, (req, res) => {
+  try {
+    const dictType = decodeURIComponent(req.params.type)
+    const { displayName } = req.body
+    if (!displayName || !displayName.trim()) {
+      return res.json({ code: 400, message: '显示名称不能为空' })
+    }
+    db.run(
+      'INSERT OR REPLACE INTO dictionary_type_labels (dict_type, display_name) VALUES (?, ?)',
+      [dictType, displayName.trim()]
+    )
+    saveDatabase()
+    res.json({ code: 200, message: '更新成功' })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '更新字典类型名称失败' })
+  }
+})
+
+// 重置字典类型的显示名称（恢复默认）
+app.delete('/api/dictionaries/type-label/:type', requireAdmin, (req, res) => {
+  try {
+    const dictType = decodeURIComponent(req.params.type)
+    db.run('DELETE FROM dictionary_type_labels WHERE dict_type = ?', [dictType])
+    saveDatabase()
+    res.json({ code: 200, message: '已恢复默认名称' })
+  } catch (error) {
+    res.status(500).json({ code: 500, message: '重置失败' })
   }
 })
 
@@ -1008,9 +1463,21 @@ app.get('/api/projects/statistics/summary', (req, res) => {
 
     // 按阶段统计（用 GROUP BY 代替 N+1 查询）
     const phaseStats = []
-    const phaseNames = { 1: '合同签订', 2: '现场踏勘', 3: '进场勘探', 4: '报告审核', 5: '结款归档' }
-    const phaseColors = { 1: '#2D5B99', 2: '#3A7D44', 3: '#D97706', 4: '#7C3AED', 5: '#10B981' }
-    stmt = db.prepare('SELECT process_phase, COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) AND process_phase BETWEEN 1 AND 5 GROUP BY process_phase ORDER BY process_phase')
+    // 从字典表读取阶段名称
+    const phaseNames = {}
+    const phaseColors = { 1: '#2D5B99', 2: '#3A7D44', 3: '#D97706', 4: '#7C3AED', 5: '#10B981', 6: '#6366f1', 7: '#8b5cf6', 8: '#ec4899', 9: '#f43f5e', 10: '#06b6d4' }
+    try {
+      const dictStmt = db.prepare("SELECT value, label FROM dictionaries WHERE dict_type = '项目阶段'")
+      while (dictStmt.step()) {
+        const row = dictStmt.getAsObject()
+        phaseNames[parseInt(row.value)] = row.label
+      }
+      dictStmt.free()
+    } catch (e) { /* fallback */ }
+    if (Object.keys(phaseNames).length === 0) {
+      Object.assign(phaseNames, { 1: '合同签订', 2: '现场踏勘', 3: '进场勘探', 4: '报告审核', 5: '结款归档', 6: '勘探已完成', 7: '报告待审核', 8: '报告已审批', 9: '结款待完成', 10: '已归档' })
+    }
+    stmt = db.prepare('SELECT process_phase, COUNT(*) as count FROM projects WHERE is_archived = 0 AND (is_deleted IS NULL OR is_deleted = 0) AND process_phase BETWEEN 1 AND 10 GROUP BY process_phase ORDER BY process_phase')
     while (stmt.step()) {
       const row = stmt.getAsObject()
       const phase = row.process_phase
@@ -1018,7 +1485,7 @@ app.get('/api/projects/statistics/summary', (req, res) => {
     }
     stmt.free()
     // 确保所有阶段都有数据
-    for (let i = 1; i <= 5; i++) {
+    for (let i = 1; i <= 10; i++) {
       if (!phaseStats.find(p => p.name === phaseNames[i])) {
         phaseStats.push({ name: phaseNames[i], count: 0, color: phaseColors[i] })
       }
@@ -1336,6 +1803,7 @@ app.post('/api/project/import', upload.single('file'), (req, res) => {
     // 删除上传的临时文件
     fs.unlinkSync(req.file.path)
 
+    logOperation(getOperator(req), 'CREATE', 'PROJECT', `批量导入项目: 成功${results.success}条 失败${results.failed}条`, req.ip)
     res.json({
       code: 200,
       message: `导入完成：成功 ${results.success} 条，失败 ${results.failed} 条`,
@@ -1462,9 +1930,13 @@ app.post('/api/attachments', upload.single('file'), (req, res) => {
     const { project_id, material_type_id, version } = req.body
     const file = req.file
 
-    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, project_id, material_type_id, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', dayjs().format('YYYY-MM-DD HH:mm:ss')])
+    // 计算文件哈希
+    const fileBuffer = fs.readFileSync(file.path)
+    const hash = crypto.createHash('sha256').update(fileBuffer).digest('hex')
+
+    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, original_size, integrity_verified, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      [id, project_id, material_type_id, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', hash, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
 
     saveDatabase()
     res.json({
@@ -1897,6 +2369,7 @@ app.post('/api/users', requireAdmin, (req, res) => {
     )
     saveDatabase()
 
+    logOperation(getOperator(req), 'CREATE', 'USER', `创建用户: ${name}`, req.ip)
     res.json({
       code: 200,
       message: '添加成功',
@@ -1921,12 +2394,13 @@ app.put('/api/users/:id', requireAdmin, (req, res) => {
 
     const fields = []
     const params = []
+    if (username !== undefined) { fields.push('username = ?'); params.push(username) }
     if (name !== undefined) { fields.push('name = ?'); params.push(name) }
     if (phone !== undefined) { fields.push('phone = ?'); params.push(phone) }
     if (email !== undefined) { fields.push('email = ?'); params.push(email) }
     if (role !== undefined) { fields.push('role = ?'); params.push(role) }
     if (status !== undefined) { fields.push('status = ?'); params.push(status ? 1 : 0) }
-    if (password) { fields.push('password = ?'); params.push(password) }
+    if (password) { fields.push('password = ?'); params.push(hashPassword(password)) }
 
     if (fields.length > 0) {
       params.push(req.params.id)
@@ -1934,6 +2408,7 @@ app.put('/api/users/:id', requireAdmin, (req, res) => {
       saveDatabase()
     }
 
+    logOperation(getOperator(req), 'UPDATE', 'USER', `更新用户: ${name || req.params.id}`, req.ip)
     res.json({ code: 200, message: '更新成功' })
   } catch (error) {
     console.error('更新用户失败:', error)
@@ -1945,6 +2420,7 @@ app.delete('/api/users/:id', requireAdmin, (req, res) => {
   try {
     db.run('DELETE FROM users WHERE id = ?', [req.params.id])
     saveDatabase()
+    logOperation(getOperator(req), 'DELETE', 'USER', `删除用户: ${req.params.id}`, req.ip)
     res.json({ code: 200, message: '删除成功' })
   } catch (error) {
     console.error('删除用户失败:', error)
@@ -1958,7 +2434,8 @@ app.post('/api/users/:id/reset-password', requireAdmin, (req, res) => {
     const hashedPassword = hashPassword(newPassword)
     db.run('UPDATE users SET password = ? WHERE id = ?', [hashedPassword, req.params.id])
     saveDatabase()
-    res.json({ code: 200, message: '密码已重置为 123456', data: { password: newPassword } })
+    logOperation(getOperator(req), 'RESET_PASSWORD', 'USER', `重置密码: ${req.params.id}`, req.ip)
+    res.json({ code: 200, message: '密码已重置为默认密码' })
   } catch (error) {
     console.error('重置密码失败:', error)
     res.status(500).json({ code: 500, message: '重置密码失败' })
@@ -2009,6 +2486,7 @@ app.post('/api/auth/login', (req, res) => {
           userInfo
         }
       })
+      logOperation(user.name || user.username, 'LOGIN', 'USER', `用户登录`, req.ip)
     } else {
       stmt.free()
       res.status(401).json({ code: 401, message: '用户名或密码错误' })
@@ -2053,6 +2531,8 @@ app.post('/api/auth/logout', (req, res) => {
     if (authHeader && authHeader.startsWith('Bearer ')) {
       revokeToken(authHeader.substring(7))
     }
+    const op = getOperator(req)
+    logOperation(op, 'LOGOUT', 'USER', `用户登出`, req.ip)
   } catch (e) {
     console.error('退出登录失败:', e.message)
   }
@@ -2061,6 +2541,66 @@ app.post('/api/auth/logout', (req, res) => {
 
 app.get('/api/health', (req, res) => {
   res.json({ code: 200, message: 'ok', data: { timestamp: dayjs().format('YYYY-MM-DD HH:mm:ss') } })
+})
+
+// 操作日志查询（管理员）
+app.get('/api/operation-logs', (req, res) => {
+  try {
+    const { page = 1, pageSize = 20, startDate, endDate, operator, operationType, targetType } = req.query
+    const pageNum = Math.max(1, parseInt(page)) || 1
+    const pageSizeNum = Math.min(100, Math.max(1, parseInt(pageSize))) || 20
+
+    let where = 'WHERE 1=1'
+    const params = []
+
+    if (startDate) {
+      where += ' AND created_at >= ?'
+      params.push(startDate + ' 00:00:00')
+    }
+    if (endDate) {
+      where += ' AND created_at <= ?'
+      params.push(endDate + ' 23:59:59')
+    }
+    if (operator) {
+      where += ' AND operator LIKE ?'
+      params.push(`%${operator}%`)
+    }
+    if (operationType) {
+      where += ' AND operation_type = ?'
+      params.push(operationType)
+    }
+    if (targetType) {
+      where += ' AND target_type = ?'
+      params.push(targetType)
+    }
+
+    // 总数
+    const countSql = `SELECT COUNT(*) as total FROM operation_logs ${where}`
+    const countStmt = db.prepare(countSql)
+    if (params.length > 0) countStmt.bind(params)
+    countStmt.step()
+    const total = countStmt.getAsObject().total
+    countStmt.free()
+
+    // 分页查询
+    const offset = (pageNum - 1) * pageSizeNum
+    const dataSql = `SELECT * FROM operation_logs ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`
+    const dataStmt = db.prepare(dataSql)
+    const dataParams = [...params, pageSizeNum, offset]
+    dataStmt.bind(dataParams)
+
+    const records = []
+    while (dataStmt.step()) {
+      const row = dataStmt.getAsObject()
+      records.push(row)
+    }
+    dataStmt.free()
+
+    res.json({ code: 200, data: { records, total, page: pageNum, pageSize: pageSizeNum } })
+  } catch (error) {
+    console.error('查询操作日志失败:', error)
+    res.status(500).json({ code: 500, message: '查询操作日志失败' })
+  }
 })
 
 // ============ 联络单位API ============
@@ -2130,8 +2670,9 @@ app.post('/api/projects/:id/archive', (req, res) => {
     }
 
     const archivedTime = dayjs().format('YYYY-MM-DD HH:mm:ss')
-    db.run('UPDATE projects SET is_archived = 1, updated_at = ? WHERE id = ?', [archivedTime, req.params.id])
+    db.run('UPDATE projects SET is_archived = 1, archive_time = ?, updated_at = ? WHERE id = ?', [archivedTime, archivedTime, req.params.id])
     saveDatabase()
+    logOperation(getOperator(req), 'ARCHIVE', 'PROJECT', `归档项目: ${project.name || req.params.id}`, req.ip)
 
     res.json({ code: 200, message: '归档成功', data: { canArchive: true, archivedTime } })
   } catch (error) {
@@ -2142,8 +2683,16 @@ app.post('/api/projects/:id/archive', (req, res) => {
 
 app.post('/api/projects/:id/unarchive', (req, res) => {
   try {
+    const checkStmt = db.prepare('SELECT id FROM projects WHERE id = ?')
+    checkStmt.bind([req.params.id])
+    if (!checkStmt.step()) {
+      checkStmt.free()
+      return res.status(404).json({ code: 404, message: '项目不存在' })
+    }
+    checkStmt.free()
     db.run('UPDATE projects SET is_archived = 0, updated_at = ? WHERE id = ?', [dayjs().format('YYYY-MM-DD HH:mm:ss'), req.params.id])
     saveDatabase()
+    logOperation(getOperator(req), 'UNARCHIVE', 'PROJECT', `取消归档: ${req.params.id}`, req.ip)
     res.json({ code: 200, message: '取消归档成功' })
   } catch (error) {
     res.status(500).json({ code: 500, message: '取消归档失败' })
@@ -2451,6 +3000,7 @@ function initDefaultUser() {
 
 initDatabase().then(() => {
   initDefaultUser()
+  initDefaultDictionaries()
   app.listen(PORT, () => {
     console.log(`后端服务已启动: http://localhost:${PORT}`)
     console.log(`数据库文件: ${DB_PATH}`)

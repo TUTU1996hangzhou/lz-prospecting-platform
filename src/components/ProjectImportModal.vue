@@ -1,3 +1,4 @@
+<!-- 项目导入弹窗 — Excel模板下载 + 上传导入 + 格式说明 -->
 <script setup>
 import { ref, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -158,7 +159,7 @@ const handleClose = () => {
       <!-- 下载模板 -->
       <div class="template-section">
         <div class="template-info">
-          <el-icon :size="20" color="#2D5B99"><Document /></el-icon>
+          <el-icon :size="20"><Document /></el-icon>
           <div class="template-detail">
             <span class="template-name">项目导入模板.xlsx</span>
             <span class="template-desc">包含项目信息字段及字段说明，请按格式填写后上传</span>
@@ -237,15 +238,19 @@ const handleClose = () => {
 
 <style scoped lang="scss">
 .import-container {
-  // 步骤提示
+  /* Step indicator bar with glass treatment */
   .import-steps {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 12px;
     padding: 16px 24px;
-    background: linear-gradient(135deg, #F0F5FF 0%, #F8F9FB 100%);
-    border-radius: 10px;
+    background: hsl(0 0% 100% / 0.45);
+    backdrop-filter: saturate(180%) blur(18px);
+    -webkit-backdrop-filter: saturate(180%) blur(18px);
+    border: 1px solid hsl(0 0% 100% / 0.50);
+    box-shadow: var(--shadow-glass), var(--glass-inner-glow);
+    border-radius: 14px;
     margin-bottom: 20px;
 
     .step-item {
@@ -257,43 +262,52 @@ const handleClose = () => {
         width: 24px;
         height: 24px;
         border-radius: 50%;
-        background: #2D5B99;
-        color: #fff;
+        background: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
+        color: hsl(var(--primary-foreground));
         font-size: 13px;
         font-weight: 600;
         display: flex;
         align-items: center;
         justify-content: center;
+        box-shadow: 0 2px 8px hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.30);
       }
 
       .step-text {
         font-size: 14px;
-        color: #303133;
+        color: hsl(var(--foreground));
         font-weight: 500;
       }
     }
 
     .step-arrow {
-      color: #C0C4CC;
+      color: hsl(var(--muted-foreground));
       font-size: 18px;
+      opacity: 0.5;
     }
   }
 
-  // 模板下载
+  /* Template download section with glass border */
   .template-section {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 14px 18px;
-    background: #fff;
-    border: 1px solid #EBF0FA;
-    border-radius: 10px;
+    background: hsl(0 0% 100% / 0.45);
+    backdrop-filter: saturate(180%) blur(16px);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
+    border: 1px solid hsl(0 0% 100% / 0.50);
+    box-shadow: var(--shadow-glass), var(--glass-inner-glow);
+    border-radius: 14px;
     margin-bottom: 20px;
 
     .template-info {
       display: flex;
       align-items: center;
       gap: 12px;
+
+      .el-icon {
+        color: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
+      }
 
       .template-detail {
         display: flex;
@@ -303,24 +317,45 @@ const handleClose = () => {
         .template-name {
           font-size: 14px;
           font-weight: 500;
-          color: #303133;
+          color: hsl(var(--foreground));
         }
 
         .template-desc {
           font-size: 12px;
-          color: #909399;
+          color: hsl(var(--muted-foreground));
         }
       }
     }
   }
 
-  // 上传区域
+  /* Upload zone with dashed glass border */
   .upload-section {
     margin-bottom: 16px;
 
+    :deep(.el-upload) {
+      width: 100%;
+    }
+
+    :deep(.el-upload-dragger) {
+      background: hsl(0 0% 100% / 0.35);
+      backdrop-filter: saturate(180%) blur(18px);
+      -webkit-backdrop-filter: saturate(180%) blur(18px);
+      border: 2px dashed hsl(0 0% 100% / 0.55);
+      border-radius: 16px;
+      padding: 32px 20px;
+      transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: var(--glass-inner-glow);
+
+      &:hover {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.45);
+        background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.04);
+        box-shadow: var(--shadow-glass), var(--glass-inner-glow);
+      }
+    }
+
     .upload-icon {
       font-size: 48px;
-      color: #C0C4CC;
+      color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.40);
       margin-bottom: 12px;
     }
 
@@ -328,23 +363,26 @@ const handleClose = () => {
       display: flex;
       flex-direction: column;
       gap: 4px;
-      color: #606266;
+      color: hsl(var(--foreground));
       font-size: 14px;
     }
 
     .upload-tip {
       font-size: 12px;
-      color: #909399;
+      color: hsl(var(--muted-foreground));
     }
   }
 
-  // 格式说明
+  /* Format tips with warning-colored glass */
   .format-tips {
     padding: 14px 16px;
-    background: #FFFCE8;
-    border: 1px solid #FAE8A0;
-    border-radius: 8px;
+    background: hsl(var(--warning-h) var(--warning-s) var(--warning-l) / 0.08);
+    backdrop-filter: saturate(180%) blur(16px);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
+    border: 1px solid hsl(var(--warning-h) var(--warning-s) var(--warning-l) / 0.18);
+    border-radius: 12px;
     margin-bottom: 16px;
+    box-shadow: var(--glass-inner-glow);
 
     .tips-title {
       display: flex;
@@ -352,7 +390,7 @@ const handleClose = () => {
       gap: 6px;
       font-size: 13px;
       font-weight: 600;
-      color: #8B6914;
+      color: hsl(var(--warning-h) 80% 35%);
       margin-bottom: 8px;
     }
 
@@ -360,25 +398,109 @@ const handleClose = () => {
       margin: 0;
       padding-left: 18px;
       font-size: 12px;
-      color: #8B6914;
+      color: hsl(var(--warning-h) 70% 30%);
       line-height: 2;
 
       b {
-        color: #D48806;
+        color: hsl(var(--warning-h) 90% 40%);
       }
     }
   }
 
-  // 进度
+  /* Progress section with glass backing */
   .progress-section {
     margin-top: 16px;
+    padding: 16px 20px;
+    background: hsl(0 0% 100% / 0.40);
+    backdrop-filter: saturate(180%) blur(16px);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
+    border: 1px solid hsl(0 0% 100% / 0.45);
+    border-radius: 12px;
+    box-shadow: var(--glass-inner-glow);
 
     .progress-text {
       display: block;
       text-align: center;
       margin-top: 8px;
       font-size: 12px;
-      color: #909399;
+      color: hsl(var(--muted-foreground));
+    }
+  }
+}
+
+/* Dark mode overrides */
+:global(html.dark) {
+  .import-container {
+    .import-steps {
+      background: hsl(230 25% 14% / 0.50);
+      border-color: hsl(0 0% 100% / 0.06);
+
+      .step-text {
+        color: hsl(210 30% 90%);
+      }
+
+      .step-arrow {
+        color: hsl(218 18% 40%);
+      }
+    }
+
+    .template-section {
+      background: hsl(230 25% 14% / 0.50);
+      border-color: hsl(0 0% 100% / 0.06);
+
+      .template-name {
+        color: hsl(210 30% 90%);
+      }
+
+      .template-desc {
+        color: hsl(218 18% 55%);
+      }
+    }
+
+    .upload-section {
+      :deep(.el-upload-dragger) {
+        background: hsl(230 25% 12% / 0.50);
+        border-color: hsl(0 0% 100% / 0.10);
+
+        &:hover {
+          border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.35);
+          background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.06);
+        }
+      }
+
+      .upload-text {
+        color: hsl(210 30% 90%);
+      }
+
+      .upload-tip {
+        color: hsl(218 18% 50%);
+      }
+    }
+
+    .format-tips {
+      background: hsl(var(--warning-h) var(--warning-s) var(--warning-l) / 0.06);
+      border-color: hsl(var(--warning-h) var(--warning-s) var(--warning-l) / 0.12);
+
+      .tips-title {
+        color: hsl(var(--warning-h) 80% 65%);
+      }
+
+      .tips-list {
+        color: hsl(var(--warning-h) 60% 60%);
+
+        b {
+          color: hsl(var(--warning-h) 80% 70%);
+        }
+      }
+    }
+
+    .progress-section {
+      background: hsl(230 25% 14% / 0.50);
+      border-color: hsl(0 0% 100% / 0.06);
+
+      .progress-text {
+        color: hsl(218 18% 55%);
+      }
     }
   }
 }

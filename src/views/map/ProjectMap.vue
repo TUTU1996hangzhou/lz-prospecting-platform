@@ -1,17 +1,18 @@
+<!-- 项目地图 — OpenLayers + 天地图底图 + 地块红线(shp/kml/kmz)上传与展示 -->
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { ElMessage, ElButton, ElDialog, ElUpload, ElCard, ElSelect, ElOption, ElInput, ElIcon } from 'element-plus'
+import { ElMessage, ElButton, ElDialog, ElSelect, ElOption, ElInput } from 'element-plus'
 import { Map, View } from 'ol'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
 import VectorLayer from 'ol/layer/Vector.js'
 import VectorSource from 'ol/source/Vector.js'
 import GeoJSON from 'ol/format/GeoJSON.js'
-import KML from 'ol/format/KML.js'
 import { Style, Stroke, Fill } from 'ol/style.js'
 import { fromLonLat } from 'ol/proj.js'
-import * as shp from 'shapefile'
-import JSZip from 'jszip'
+import { useBoundaryUpload } from '../../composables/useBoundaryUpload.js'
+import request from '../../api/request'
+import { getProjectList } from '../../api/project'
 import 'ol/ol.css'
 
 const TIANDITU_KEY = import.meta.env.VITE_TIANDITU_KEY || '35f4d7c361b0a5f7bfbbb509b2417386'
@@ -20,7 +21,6 @@ const DEFAULT_CENTER = fromLonLat([120.2, 30.3]) // 浙江区域
 const DEFAULT_ZOOM = 8
 
 const ESRI_SATELLITE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-const ESRI_STREET_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'
 
 const mapContainer = ref(null)
 const map = ref(null)
@@ -75,24 +75,23 @@ const allProjects = ref([]) // 上传对话框用的全项目列表
 const selectedBoundary = ref(null)
 const activeProjectId = ref(null)
 const dialogVisible = ref(false)
-const uploadProjectId = ref('')
-const uploadLoading = ref(false)
-const selectedFile = ref(null)
 const searchKeyword = ref('')
-const baseLayerType = ref('tianditu') // tianditu | esri-satellite | esri-street
+const baseLayerType = ref('tianditu') // tianditu | esri-satellite
 
-// 底图选项
+// ---- 红线上传 ----
+const upload = useBoundaryUpload({ existingBoundaries: boundaries })
+const isDragover = ref(false)
+
+// ---- 底图 ----
 const baseLayerOptions = [
   { key: 'tianditu', label: '天地图卫星', icon: '🗺️' },
-  { key: 'esri-satellite', label: 'Esri 卫星', icon: '🛰️' },
-  { key: 'esri-street', label: 'Esri 街道', icon: '🏙️' }
+  { key: 'esri-satellite', label: 'Esri 卫星', icon: '🛰️' }
 ]
 
 // 底图图层引用（初始化后赋值）
 const baseLayers = {
   tianditu: { layers: [] },
-  'esri-satellite': { layers: [] },
-  'esri-street': { layers: [] }
+  'esri-satellite': { layers: [] }
 }
 
 // 过滤后的项目列表
@@ -119,13 +118,9 @@ const switchBaseLayer = (type) => {
 // 获取所有项目边界
 const fetchBoundaries = async () => {
   try {
-    const token = localStorage.getItem('accessToken')
-    const res = await fetch('/api/project-boundaries', {
-      headers: token ? { Authorization: `Bearer ${token}` } : {}
-    })
-    const data = await res.json()
-    if (data.code === 200 && data.data) {
-      boundaries.value = data.data
+    const res = await request({ url: '/api/project-boundaries', method: 'get' })
+    if (res.code === 200 && res.data) {
+      boundaries.value = res.data
       updateMapLayers()
     }
   } catch (error) {
@@ -136,14 +131,9 @@ const fetchBoundaries = async () => {
 // 获取所有项目（供上传对话框选择）
 const fetchAllProjects = async () => {
   try {
-    const token = localStorage.getItem('accessToken')
-    const res = await fetch('/api/projects?pageSize=9999', {
-      headers: token ? { Authorization: `Bearer ${token}` } : {}
-    })
-    const data = await res.json()
-    if (data.code === 200 && data.data) {
-      allProjects.value = data.data.records || []
-    }
+    const res = await getProjectList({ pageSize: 9999 })
+    const data = res.data || res
+    allProjects.value = data.records || []
   } catch (error) {
     console.error('获取项目列表失败:', error)
   }
@@ -153,9 +143,7 @@ const fetchAllProjects = async () => {
 const updateMapLayers = () => {
   if (!map.value) { console.warn('updateMapLayers: map not ready'); return }
 
-  const before = vectorSource.getFeatures().length
   vectorSource.clear()
-  console.log('updateMapLayers: cleared', before, 'old features, processing', boundaries.value.length, 'boundaries')
 
   boundaries.value.forEach(b => {
     if (b.geometryJson) {
@@ -179,7 +167,6 @@ const updateMapLayers = () => {
       }
     }
   })
-  console.log('updateMapLayers: done, total features:', vectorSource.getFeatures().length)
   // 应用样式并强制刷新地图
   applyVectorStyle()
   if (map.value) map.value.render()
@@ -229,19 +216,9 @@ const initMap = () => {
     })
     baseLayers['esri-satellite'].layers = [esriSat]
 
-    // Esri 街道
-    const esriStr = new TileLayer({
-      source: new XYZ({
-        url: ESRI_STREET_URL,
-        crossOrigin: 'anonymous'
-      }),
-      visible: false
-    })
-    baseLayers['esri-street'].layers = [esriStr]
-
     map.value = new Map({
       target: mapContainer.value,
-      layers: [tdtImg, tdtCva, esriSat, esriStr, vectorLayer],
+      layers: [tdtImg, tdtCva, esriSat, vectorLayer],
       view: new View({
         center: DEFAULT_CENTER,
         zoom: DEFAULT_ZOOM,
@@ -290,213 +267,44 @@ const selectProject = (boundary) => {
   goToProject(boundary)
 }
 
-// 选择文件后保存
-const onFileChange = (uploadFile) => {
-  // Element Plus 的 uploadFile.raw 才是原始 File 对象
-  selectedFile.value = uploadFile.raw || uploadFile
+// ---- 上传对话框 ----
+
+/** 打开上传对话框时初始化 */
+const handleDialogOpen = () => {
+  upload.reset()
+  dialogVisible.value = true
 }
 
-// 将 GeoJSON 转为统一格式 + 计算范围（支持所有几何类型）
-const processGeoJSON = (geojson) => {
-  let extent = null
-
-  // 提取所有坐标点并更新范围
-  const updateExtent = (coords) => {
-    if (!coords || !Array.isArray(coords)) return
-    if (typeof coords[0] === 'number') {
-      // 这是一个坐标点 [lng, lat, ?alt]
-      const lng = coords[0]
-      const lat = coords[1]
-      if (isFinite(lng) && isFinite(lat)) {
-        if (!extent) extent = [lng, lat, lng, lat]
-        else {
-          extent[0] = Math.min(extent[0], lng)
-          extent[1] = Math.min(extent[1], lat)
-          extent[2] = Math.max(extent[2], lng)
-          extent[3] = Math.max(extent[3], lat)
-        }
-      }
-    } else {
-      coords.forEach(c => updateExtent(c))
-    }
-  }
-
-  // 遍历所有要素的几何
-  ;(geojson.features || []).forEach(f => {
-    if (!f || !f.geometry || !f.geometry.type) return
-    const g = f.geometry
-    // 处理 GeometryCollection
-    if (g.type === 'GeometryCollection' && g.geometries) {
-      g.geometries.forEach(sub => updateExtent(sub.coordinates))
-    } else {
-      updateExtent(g.coordinates)
-    }
-  })
-
-  // 无有效范围时使用默认中心（浙江）
-  if (!extent) {
-    return { extent: null, centroid: [120.2, 30.3] }
-  }
-
-  const centroid = [
-    (extent[0] + extent[2]) / 2,
-    (extent[1] + extent[3]) / 2
-  ]
-
-  return { extent, centroid }
+/** 处理文件选择（来自拖拽或点击） */
+const handleFileSelect = (rawFile) => {
+  upload.selectFile(rawFile)
 }
 
-// 从 KMZ 提取 KML 文本
-const parseKMZ = async (buffer) => {
-  const zip = await JSZip.loadAsync(buffer)
-  // 查找所有 .kml 文件（不区分大小写，含子目录）
-  const kmlEntries = []
-  zip.forEach((relativePath, zipEntry) => {
-    if (!zipEntry.dir && /\.kml$/i.test(relativePath)) {
-      kmlEntries.push({ path: relativePath, entry: zipEntry })
+/** 确认上传 */
+const handleUploadConfirm = async () => {
+  const result = await upload.upload()
+  if (result.success) {
+    ElMessage.success(`${upload.parseResult.value.format.toUpperCase()} 红线上传成功`)
+    dialogVisible.value = false
+    fetchBoundaries()
+    if (map.value) {
+      map.value.getView().animate({
+        center: fromLonLat(result.centroid || [120.2, 30.3]),
+        zoom: 14,
+        duration: 500
+      })
     }
-  })
-  if (kmlEntries.length === 0) {
-    const files = []
-    zip.forEach((path) => files.push(path))
-    throw new Error(`KMZ 中未找到 KML 文件。ZIP 内容: ${files.join(', ')}`)
-  }
-  return await kmlEntries[0].entry.async('string')
-}
-
-// 解析 KML 文本为 GeoJSON
-const parseKMLText = (kmlText) => {
-  // 检查是否为空
-  if (!kmlText || !kmlText.trim()) {
-    throw new Error('KML 内容为空')
-  }
-
-  const kmlFormat = new KML()
-  const features = kmlFormat.readFeatures(kmlText)
-
-  if (!features || features.length === 0) {
-    throw new Error('KML 中未解析到任何要素，请检查文件是否包含地标(Placemark)或区域边界')
-  }
-
-  // 转换为 GeoJSON（KML 坐标默认是 EPSG:4326）
-  const geoJSONFormat = new GeoJSON()
-  const geojson = geoJSONFormat.writeFeaturesObject(features, {
-    featureProjection: 'EPSG:4326',  // KML 输入是 WGS84
-    dataProjection: 'EPSG:4326'      // 输出也保持 WGS84
-  })
-
-  // writeFeaturesObject 正常返回对象，但做个容错
-  return typeof geojson === 'string' ? JSON.parse(geojson) : geojson
-}
-
-// 确认上传
-const confirmUpload = async () => {
-  if (!uploadProjectId.value) {
-    ElMessage.warning('请先选择项目')
-    return
-  }
-  if (!selectedFile.value) {
-    ElMessage.warning('请先选择文件')
-    return
-  }
-
-  uploadLoading.value = true
-  try {
-    const file = selectedFile.value
-    const buffer = await file.arrayBuffer()
-    const fileName = file.name.toLowerCase()
-    let geojson = null
-    let fileTypeDesc = ''
-
-    // 根据文件类型解析
-    if (fileName.endsWith('.shp')) {
-      geojson = await shp.read(buffer)
-      fileTypeDesc = 'Shapefile'
-    } else if (fileName.endsWith('.kml')) {
-      const kmlText = new TextDecoder().decode(buffer)
-      geojson = parseKMLText(kmlText)
-      fileTypeDesc = 'KML'
-    } else if (fileName.endsWith('.kmz')) {
-      const kmlText = await parseKMZ(buffer)
-      geojson = parseKMLText(kmlText)
-      fileTypeDesc = 'KMZ'
-    } else {
-      ElMessage.warning('不支持的文件格式，请上传 .shp、.kml 或 .kmz 文件')
-      uploadLoading.value = false
-      return
-    }
-
-    // 检查有效要素
-    if (!geojson || !geojson.features || geojson.features.length === 0) {
-      ElMessage.warning('未解析到任何几何要素')
-      uploadLoading.value = false
-      return
-    }
-
-    // 过滤无几何的要素
-    geojson.features = geojson.features.filter(f => f.geometry && typeof f.geometry === 'object' && f.geometry.coordinates)
-
-    if (geojson.features.length === 0) {
-      ElMessage.warning('所有要素均缺少几何信息')
-      uploadLoading.value = false
-      return
-    }
-
-    const { centroid } = processGeoJSON(geojson)
-
-    const token = localStorage.getItem('accessToken')
-    const res = await fetch('/api/project-boundaries', {
-      method: 'POST',
-      body: JSON.stringify({
-        projectId: uploadProjectId.value,
-        geometryJson: JSON.stringify(geojson),
-        fileName: file.name,
-        centroidLat: centroid[1],
-        centroidLon: centroid[0],
-        bounds: ''
-      }),
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {})
-      }
-    })
-
-    const data = await res.json()
-    if (data.code === 200) {
-      ElMessage.success(`${fileTypeDesc} 红线上传成功`)
-      dialogVisible.value = false
-      selectedFile.value = null
-      uploadProjectId.value = ''
-      fetchBoundaries()
-      if (map.value) {
-        map.value.getView().animate({
-          center: fromLonLat(centroid),
-          zoom: 14,
-          duration: 500
-        })
-      }
-    } else {
-      ElMessage.error(data.message || '上传失败')
-    }
-  } catch (error) {
-    console.error('解析文件失败:', error)
-    ElMessage.error('解析文件失败: ' + (error.message || '未知错误'))
-  } finally {
-    uploadLoading.value = false
+  } else {
+    ElMessage.error(result.message || '上传失败')
   }
 }
 
 // 删除边界
 const deleteBoundary = async (projectId) => {
   try {
-    const token = localStorage.getItem('accessToken')
-    const res = await fetch(`/api/project-boundaries/${projectId}`, {
-      method: 'DELETE',
-      headers: token ? { Authorization: `Bearer ${token}` } : {}
-    })
-    const data = await res.json()
-    if (data.code === 200) {
-      ElMessage.success('删除成功')
+    const res = await request({ url: `/api/project-boundaries/${projectId}`, method: 'delete' })
+    if (res.code === 200) {
+      ElMessage.success('红线已删除')
       if (activeProjectId.value === projectId) {
         activeProjectId.value = null
         selectedBoundary.value = null
@@ -580,7 +388,7 @@ onUnmounted(() => {
     <!-- 地图区域 -->
     <div class="map-area">
       <div class="map-toolbar">
-        <el-button type="primary" @click="dialogVisible = true">
+        <el-button type="primary" @click="handleDialogOpen">
           上传红线
         </el-button>
 
@@ -650,64 +458,122 @@ onUnmounted(() => {
     </div>
 
     <!-- 上传对话框 -->
-    <el-dialog v-model="dialogVisible" title="上传项目红线" width="500px">
-      <el-card>
-        <div class="upload-form">
-          <div class="form-item">
-            <label>选择项目：</label>
-            <el-select v-model="uploadProjectId" placeholder="请选择项目" filterable style="width: 100%">
-              <el-option
-                v-for="p in allProjects"
-                :key="p.projectId"
-                :label="p.name || p.projectId"
-                :value="p.projectId"
-              />
-            </el-select>
-          </div>
-          <div class="form-item" style="margin-top: 16px">
-            <label>上传文件：</label>
-            <el-upload
-              action=""
-              :auto-upload="false"
-              :on-change="onFileChange"
-              accept=".shp,.kml,.kmz"
-              :limit="1"
-              :file-list="[]"
-            >
-              <el-button type="primary">选择文件</el-button>
-              <template #tip>
-                <div class="upload-tip">支持 .shp、.kml、.kmz 格式</div>
-              </template>
-            </el-upload>
-            <div v-if="selectedFile" class="file-info">
-              <el-icon><Document /></el-icon>
-              <span>{{ selectedFile.name }}</span>
+    <el-dialog v-model="dialogVisible" title="上传项目红线" width="560px" @closed="upload.reset()">
+      <!-- 步骤 1：选择项目 -->
+      <div class="upload-section">
+        <div class="upload-step-label">📋 选择项目</div>
+        <el-select
+          :model-value="upload.projectId.value"
+          @update:model-value="upload.projectId.value = $event"
+          placeholder="搜索并选择项目..."
+          filterable
+          style="width: 100%"
+        >
+          <el-option
+            v-for="p in allProjects"
+            :key="p.projectId"
+            :label="(p.name || p.projectId) + (boundaries.some(b => b.projectId === p.projectId) ? ' ⚠️已有红线' : '')"
+            :value="p.projectId"
+          />
+        </el-select>
+      </div>
+
+      <!-- 步骤 2：选择文件（拖拽上传区） -->
+      <div class="upload-section">
+        <div class="upload-step-label">📁 选择红线文件</div>
+
+        <!-- 未选择文件：显示拖拽区 -->
+        <div
+          v-if="upload.phase.value === 'idle' || (upload.phase.value === 'error' && !upload.file.value)"
+          class="drop-zone"
+          :class="{ 'drop-zone--active': isDragover, 'drop-zone--error': upload.phase.value === 'error' && upload.parseError.value }"
+          @dragover.prevent="isDragover = true; $event.dataTransfer.dropEffect = 'copy'"
+          @dragleave.prevent="isDragover = false"
+          @drop.prevent="(e) => { isDragover = false; const f = e.dataTransfer?.files?.[0]; f && handleFileSelect(f) }"
+        >
+          <div class="drop-zone-icon">📂</div>
+          <div class="drop-zone-text">拖拽文件到此处，或点击下方按钮</div>
+          <div class="drop-zone-hint">支持 .shp / .kml / .kmz / .geojson 格式</div>
+          <input
+            type="file"
+            accept=".shp,.kml,.kmz,.geojson,.json"
+            class="drop-zone-input"
+            @change="(e) => { const f = e.target?.files?.[0]; f && handleFileSelect(f) }"
+          />
+        </div>
+
+        <!-- 文件已选择：显示文件卡片 + 解析状态 -->
+        <div v-else class="file-card" :class="'file-card--' + upload.phase.value">
+          <div class="file-card-main">
+            <span class="file-card-icon">
+              {{ upload.phase.value === 'parsing' ? '⏳' : upload.phase.value === 'error' ? '❌' : '✅' }}
+            </span>
+            <div class="file-card-info">
+              <div class="file-card-name">{{ upload.fileName.value }}</div>
+              <div class="file-card-meta">
+                <template v-if="upload.phase.value === 'parsing'">正在解析文件…</template>
+                <template v-else-if="upload.phase.value === 'error'">{{ upload.parseError.value }}</template>
+                <template v-else-if="upload.metadata.value">
+                  {{ upload.metadata.value.featureCount }} 个要素 ·
+                  {{ upload.metadata.value.geometryTypes.map(t => upload.geometryTypeLabels[t] || t).join('、') }}
+                  <span v-if="upload.metadata.value.pointCount"> · {{ upload.metadata.value.pointCount }} 个坐标点</span>
+                </template>
+              </div>
             </div>
-          </div>
-          <div class="form-item" style="margin-top: 16px">
-            <el-button type="success" :loading="uploadLoading" @click="confirmUpload" style="width: 100%">
-              {{ uploadLoading ? '上传中...' : '确认上传' }}
+            <el-button
+              v-if="upload.phase.value !== 'parsing'"
+              size="small"
+              type="danger"
+              text
+              @click="upload.reset(); dialogVisible = true"
+            >
+              移除
             </el-button>
           </div>
+          <!-- 解析进度条 -->
+          <div v-if="upload.phase.value === 'parsing'" class="file-card-progress">
+            <div class="file-card-bar" />
+          </div>
         </div>
-      </el-card>
+      </div>
+
+      <!-- 步骤 3：覆盖警告 -->
+      <div v-if="upload.willOverwrite.value && upload.phase.value === 'preview'" class="upload-section upload-warning">
+        ⚠️ 项目 <strong>{{ allProjects.find(p => p.projectId === upload.projectId.value)?.name || upload.projectId.value }}</strong> 已有红线数据，上传将<strong>覆盖</strong>原有红线。
+      </div>
+
+      <!-- 底部操作 -->
+      <div class="upload-actions">
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :disabled="!upload.canUpload.value"
+          :loading="upload.phase.value === 'uploading'"
+          @click="handleUploadConfirm"
+        >
+          {{ upload.phase.value === 'uploading' ? '上传中…' : upload.willOverwrite.value ? '覆盖上传' : '确认上传' }}
+        </el-button>
+      </div>
     </el-dialog>
   </div>
 </template>
 
-<style scoped>
+<style scoped lang="scss">
 .map-page {
   height: 100%;
   display: flex;
   position: relative;
 }
 
-/* ========== 左侧项目列表 ========== */
+/* ========== Left sidebar ========== */
 .project-sidebar {
   width: 280px;
   min-width: 280px;
-  background: #fff;
-  border-right: 1px solid #e5e7eb;
+  background: hsl(0 0% 100% / 0.58);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border-right: 1px solid hsl(0 0% 100% / 0.50);
+  box-shadow: var(--shadow-glass), var(--glass-inner-glow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -721,14 +587,15 @@ onUnmounted(() => {
 }
 
 .sidebar-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: #111827;
+  font-size: 18px;
+  font-weight: 800;
+  color: hsl(224 71% 4%);
+  letter-spacing: -0.02em;
 }
 
 .sidebar-count {
   font-size: 12px;
-  color: #9ca3af;
+  color: hsl(220 9% 46%);
 }
 
 .sidebar-search {
@@ -747,19 +614,20 @@ onUnmounted(() => {
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 12px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   margin-bottom: 2px;
-}
 
-.list-item:hover {
-  background: #f3f4f6;
-}
+  &:hover {
+    background: hsl(0 0% 100% / 0.45);
+    transform: translateX(2px);
+  }
 
-.list-item.active {
-  background: #eff6ff;
-  box-shadow: inset 3px 0 0 #2563eb;
+  &.active {
+    background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.08);
+    box-shadow: inset 3px 0 0 hsl(var(--primary-h) var(--primary-s) var(--primary-l));
+  }
 }
 
 .item-dot {
@@ -777,8 +645,8 @@ onUnmounted(() => {
 
 .item-name {
   font-size: 14px;
-  font-weight: 500;
-  color: #1f2937;
+  font-weight: 600;
+  color: hsl(224 71% 4%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -786,7 +654,7 @@ onUnmounted(() => {
 
 .item-meta {
   font-size: 11px;
-  color: #9ca3af;
+  color: hsl(220 9% 46%);
   margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -805,17 +673,17 @@ onUnmounted(() => {
 
 .empty-text {
   font-size: 14px;
-  color: #6b7280;
+  color: hsl(220 9% 46%);
   font-weight: 500;
 }
 
 .empty-hint {
   font-size: 12px;
-  color: #9ca3af;
+  color: hsl(220 9% 65%);
   margin-top: 4px;
 }
 
-/* ========== 右侧地图区域 ========== */
+/* ========== Right map area ========== */
 .map-area {
   flex: 1;
   display: flex;
@@ -828,10 +696,13 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 16px;
-  background: white;
-  padding: 10px;
-  border-radius: 8px;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+  background: hsl(0 0% 100% / 0.65);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border: 1px solid hsl(0 0% 100% / 0.55);
+  padding: 10px 16px;
+  border-radius: 16px;
+  box-shadow: var(--shadow-glass), var(--glass-inner-glow);
   margin: 10px;
   z-index: 1000;
   flex-shrink: 0;
@@ -839,7 +710,7 @@ onUnmounted(() => {
 
 .legend {
   font-size: 12px;
-  color: #666;
+  color: hsl(220 9% 46%);
   flex-shrink: 0;
 }
 
@@ -858,7 +729,7 @@ onUnmounted(() => {
 .toolbar-divider {
   width: 1px;
   height: 24px;
-  background: #e5e7eb;
+  background: hsl(220 13% 91% / 0.50);
   flex-shrink: 0;
 }
 
@@ -871,14 +742,14 @@ onUnmounted(() => {
 
 .switcher-label {
   font-size: 12px;
-  color: #6b7280;
+  color: hsl(220 9% 46%);
   white-space: nowrap;
 }
 
 .map-container {
   flex: 1;
   min-height: 400px;
-  background: #e8f0f8;
+  background: hsl(210 30% 94%);
 }
 
 .info-popup {
@@ -886,10 +757,13 @@ onUnmounted(() => {
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
-  background: white;
+  background: hsl(0 0% 100% / 0.70);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border: 1px solid hsl(0 0% 100% / 0.55);
   padding: 12px 16px;
-  border-radius: 8px;
-  box-shadow: 0 2px 12px rgba(0,0,0,0.2);
+  border-radius: 16px;
+  box-shadow: var(--shadow-glass), var(--glass-inner-glow);
   z-index: 1000;
   display: flex;
   align-items: center;
@@ -897,76 +771,200 @@ onUnmounted(() => {
 }
 
 .popup-title {
-  font-weight: 600;
-  color: #333;
+  font-weight: 700;
+  color: hsl(224 71% 4%);
 }
 
-.upload-form {
-  padding: 8px 0;
+/* ========== 上传对话框 ========== */
+.upload-section {
+  margin-bottom: 20px;
 }
 
-.form-item {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.form-item label {
-  font-weight: 500;
-  color: #666;
+.upload-step-label {
   font-size: 14px;
+  font-weight: 700;
+  color: hsl(224 71% 4%);
+  margin-bottom: 10px;
 }
 
-.upload-tip {
+/* ---- 拖拽上传区 ---- */
+.drop-zone {
+  position: relative;
+  border: 2px dashed hsl(220 13% 80%);
+  border-radius: 16px;
+  padding: 32px 20px;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  background: hsl(0 0% 100% / 0.25);
+
+  &:hover,
+  &--active {
+    border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
+    background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.04);
+    transform: translateY(-1px);
+  }
+
+  &--error {
+    border-color: hsl(4 90% 58%);
+    background: hsl(4 90% 58% / 0.04);
+  }
+}
+
+.drop-zone-icon {
+  font-size: 36px;
+  margin-bottom: 8px;
+}
+
+.drop-zone-text {
+  font-size: 14px;
+  font-weight: 600;
+  color: hsl(224 71% 4%);
+  margin-bottom: 4px;
+}
+
+.drop-zone-hint {
   font-size: 12px;
-  color: #9ca3af;
-  margin-top: 4px;
+  color: hsl(220 9% 58%);
 }
 
-.file-info {
+.drop-zone-input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* ---- 文件卡片 ---- */
+.file-card {
+  border: 1px solid hsl(220 13% 91%);
+  border-radius: 14px;
+  padding: 14px;
+  background: hsl(0 0% 100% / 0.35);
+  transition: all 0.2s ease;
+
+  &--parsing {
+    border-color: hsl(48 89% 55% / 0.50);
+    background: hsl(48 89% 55% / 0.05);
+  }
+
+  &--preview {
+    border-color: hsl(142 52% 45% / 0.35);
+    background: hsl(142 52% 45% / 0.04);
+  }
+
+  &--error {
+    border-color: hsl(4 90% 58% / 0.35);
+    background: hsl(4 90% 58% / 0.04);
+  }
+}
+
+.file-card-main {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  background: #f3f4f6;
-  border-radius: 6px;
-  margin-top: 8px;
+  gap: 10px;
+}
+
+.file-card-icon {
+  font-size: 22px;
+  flex-shrink: 0;
+}
+
+.file-card-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.file-card-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: hsl(224 71% 4%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-card-meta {
+  font-size: 12px;
+  color: hsl(220 9% 46%);
+  margin-top: 2px;
+}
+
+.file-card-progress {
+  margin-top: 10px;
+  height: 4px;
+  background: hsl(220 13% 91% / 0.60);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.file-card-bar {
+  height: 100%;
+  width: 60%;
+  background: linear-gradient(90deg,
+    hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.40),
+    hsl(var(--primary-h) var(--primary-s) var(--primary-l))
+  );
+  border-radius: 2px;
+  animation: bar-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes bar-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+
+/* ---- 覆盖警告 ---- */
+.upload-warning {
+  padding: 12px 14px;
+  background: hsl(36 100% 50% / 0.10);
+  border: 1px solid hsl(36 100% 50% / 0.30);
+  border-radius: 12px;
   font-size: 13px;
-  color: #374151;
+  color: hsl(30 75% 38%);
+  line-height: 1.5;
 }
 
-.file-info .el-icon {
-  font-size: 16px;
-  color: #6b7280;
+/* ---- 底部按钮 ---- */
+.upload-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid hsl(220 13% 91% / 0.40);
 }
 
-/* ========== 样式设置面板 ========== */
+/* ========== Style settings panel ========== */
 .style-panel {
   position: absolute;
   top: 52px;
   right: 10px;
   z-index: 1000;
-  background: white;
+  background: hsl(0 0% 100% / 0.70);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border: 1px solid hsl(0 0% 100% / 0.55);
   padding: 14px 16px;
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.15);
+  border-radius: 16px;
+  box-shadow: var(--shadow-glass), var(--glass-inner-glow);
   min-width: 220px;
 }
 
 .style-row {
   margin-bottom: 12px;
-}
 
-.style-row:last-child {
-  margin-bottom: 0;
-}
+  &:last-child {
+    margin-bottom: 0;
+  }
 
-.style-row label {
-  display: block;
-  font-size: 12px;
-  color: #6b7280;
-  margin-bottom: 4px;
-  font-weight: 500;
+  label {
+    display: block;
+    font-size: 12px;
+    color: hsl(220 9% 46%);
+    margin-bottom: 4px;
+    font-weight: 600;
+  }
 }
 
 .color-picker-row {
@@ -978,8 +976,8 @@ onUnmounted(() => {
 .color-input {
   width: 36px;
   height: 36px;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
+  border: 1px solid hsl(220 13% 91% / 0.60);
+  border-radius: 10px;
   padding: 2px;
   cursor: pointer;
   background: none;
@@ -987,8 +985,8 @@ onUnmounted(() => {
 
 .color-value {
   font-size: 13px;
-  color: #374151;
-  font-family: monospace;
+  color: hsl(224 71% 4%);
+  font-family: 'SF Mono', 'Consolas', monospace;
 }
 
 .range-input {
@@ -996,22 +994,145 @@ onUnmounted(() => {
   height: 6px;
   -webkit-appearance: none;
   appearance: none;
-  background: #e5e7eb;
+  background: hsl(220 13% 91% / 0.60);
   border-radius: 3px;
   outline: none;
   cursor: pointer;
+
+  &::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
+    border: 2px solid hsl(0 0% 100%);
+    box-shadow: 0 1px 3px hsl(0 0% 0% / 0.20);
+    cursor: pointer;
+  }
 }
 
-.range-input::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #2563eb;
-  border: 2px solid white;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-  cursor: pointer;
-}
+// ========== Dark mode ==========
+:global(html.dark) {
+  .project-sidebar {
+    background: var(--glass-bg);
+    border-right-color: var(--glass-border);
+  }
 
+  .sidebar-title {
+    color: hsl(210 40% 98%);
+  }
+
+  .sidebar-count {
+    color: hsl(218 18% 58%);
+  }
+
+  .list-item {
+    &:hover {
+      background: hsl(0 0% 100% / 0.06);
+    }
+
+    &.active {
+      background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.12);
+    }
+  }
+
+  .item-name {
+    color: hsl(210 40% 98%);
+  }
+
+  .item-meta {
+    color: hsl(218 18% 58%);
+  }
+
+  .map-toolbar {
+    background: hsl(230 25% 14% / 0.65);
+    border-color: var(--glass-border);
+  }
+
+  .info-popup {
+    background: hsl(230 25% 14% / 0.70);
+    border-color: var(--glass-border);
+  }
+
+  .popup-title {
+    color: hsl(210 40% 98%);
+  }
+
+  .style-panel {
+    background: hsl(230 25% 14% / 0.70);
+    border-color: var(--glass-border);
+  }
+
+  .toolbar-divider {
+    background: hsl(0 0% 100% / 0.10);
+  }
+
+  .legend {
+    color: hsl(218 18% 58%);
+  }
+
+  .switcher-label {
+    color: hsl(218 18% 58%);
+  }
+
+  .color-value {
+    color: hsl(210 40% 98%);
+  }
+
+  .color-input {
+    border-color: hsl(0 0% 100% / 0.10);
+  }
+
+  .range-input {
+    background: hsl(0 0% 100% / 0.10);
+  }
+
+  .upload-step-label {
+    color: hsl(210 40% 98%);
+  }
+
+  .drop-zone {
+    border-color: hsl(0 0% 100% / 0.12);
+    background: hsl(0 0% 100% / 0.03);
+
+    &:hover,
+    &--active {
+      background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.08);
+    }
+
+    &--error {
+      background: hsl(4 90% 58% / 0.06);
+    }
+  }
+
+  .drop-zone-text {
+    color: hsl(210 40% 98%);
+  }
+
+  .drop-zone-hint {
+    color: hsl(218 18% 45%);
+  }
+
+  .file-card {
+    border-color: hsl(0 0% 100% / 0.10);
+    background: hsl(0 0% 100% / 0.03);
+  }
+
+  .file-card-name {
+    color: hsl(210 40% 98%);
+  }
+
+  .file-card-meta {
+    color: hsl(218 18% 58%);
+  }
+
+  .file-card-progress {
+    background: hsl(0 0% 100% / 0.08);
+  }
+
+  .upload-actions {
+    border-top-color: hsl(0 0% 100% / 0.08);
+  }
+}
 </style>
 

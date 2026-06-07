@@ -1,67 +1,39 @@
+/** 通讯录 API 模块 — 联系人CRUD + Excel批量导入 */
 import request from './request'
-import { USE_MOCK } from './index'
+import { withMock } from './index'
 import mockService from './mockService'
 
 // 获取通讯录列表
-export function getAddressBookList(params) {
-  if (USE_MOCK) {
-    return mockService.mockGetAddressBookList(params)
-  }
-  return request({
-    url: '/api/address-book',
-    method: 'get',
-    params
-  })
-}
+export const getAddressBookList = withMock(
+  (params) => request({ url: '/api/address-book', method: 'get', params }),
+  mockService.mockGetAddressBookList
+)
 
 // 添加联系人
-export function addContact(data) {
-  if (USE_MOCK) {
-    return mockService.mockAddContact(data)
-  }
-  return request({
-    url: '/api/address-book',
-    method: 'post',
-    data
-  })
-}
+export const addContact = withMock(
+  (data) => request({ url: '/api/address-book', method: 'post', data }),
+  mockService.mockAddContact
+)
 
 // 更新联系人
-export function updateContact(id, data) {
-  if (USE_MOCK) {
-    return mockService.mockUpdateContact(id, data)
-  }
-  return request({
-    url: `/api/address-book/${id}`,
-    method: 'put',
-    data
-  })
-}
+export const updateContact = withMock(
+  (id, data) => request({ url: `/api/address-book/${id}`, method: 'put', data }),
+  mockService.mockUpdateContact
+)
 
 // 删除联系人
-export function deleteContact(id) {
-  if (USE_MOCK) {
-    return mockService.mockDeleteContact(id)
-  }
-  return request({
-    url: `/api/address-book/${id}`,
-    method: 'delete'
-  })
-}
+export const deleteContact = withMock(
+  (id) => request({ url: `/api/address-book/${id}`, method: 'delete' }),
+  mockService.mockDeleteContact
+)
 
 // 批量导入联系人（文本）
-export function importContacts(data) {
-  if (USE_MOCK) {
-    return mockService.mockImportContacts(data)
-  }
-  return request({
-    url: '/api/address-book/import',
-    method: 'post',
-    data
-  })
-}
+export const importContacts = withMock(
+  (data) => request({ url: '/api/address-book/import', method: 'post', data }),
+  mockService.mockImportContacts
+)
 
-// 批量导入联系人（Excel文件上传）
+// 批量导入联系人（Excel文件上传，无Mock）
 export function importContactsExcel(formData, onUploadProgress) {
   return request({
     url: '/api/address-book/import/excel',

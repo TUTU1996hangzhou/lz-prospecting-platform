@@ -2,147 +2,133 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project Overview
+## 项目概述
 
-良渚古城资产公司勘探项目管理平台 — a full-stack application for managing archaeological prospecting projects, document attachments, and contacts.
+良渚古城资产公司考古勘探项目管理平台 — 基于 Vue3 + Element Plus 的 SPA 应用，管理考古勘探项目全生命周期（从合同签订到归档），含附件管理、GIS 地图、甘特图、统计分析。
 
-## Architecture
+- **主要用户**：良渚古城资产管理公司内部员工
+- **部署环境**：阿里云 ECS Windows Server 2022，IIS + PM2，公网 IP 47.96.156.226
 
-Frontend and backend are colocated in this directory:
-
-```
-lz-prospecting-platform/
-├── src/                          # Vue 3 frontend
-│   ├── api/                      # API layer (real + mock)
-│   ├── components/               # Shared components
-│   ├── constants/project.js      # Business constants (types, phases, materials, file rules)
-│   ├── router/index.js           # Routes with auth guards
-│   ├── utils/file.js             # File validation, hashing, download helpers
-│   ├── views/                    # Page-level components
-│   │   ├── project/              # Project CRUD (list, create, edit, detail)
-│   │   ├── process/              # Project workflow/phase management
-│   │   ├── progress/             # Progress tracking with Gantt chart
-│   │   ├── archive/              # Archived projects
-│   │   ├── addressBook/          # Contact management
-│   │   ├── system/               # User management (ADMIN only)
-│   │   ├── login/                # Login page
-│   │   ├── Cockpit.vue           # Full-screen dashboard
-│   │   └── Statistics.vue        # Project statistics
-│   └── test/                     # Tests (api/, e2e/, utils/, components/)
-├── backend/
-│   └── src/
-│       ├── index.js              # Express API server (~55KB, all routes in one file)
-│       └── data.db               # sql.js SQLite database (auto-created)
-├── uploads/                      # Uploaded attachments (served statically)
-├── vite.config.js                # Vite config with proxy to backend (:3002)
-└── playwright.config.js          # Playwright E2E config
-```
-
-### Frontend Stack
-- Vue 3.5+ with Composition API (`<script setup>`)
-- Vite 8 for build/dev
-- Element Plus 2.14 for UI components
-- Vue Router 4 for routing
-- Axios for API calls
-- xlsx for Excel import/export
-- SCSS for styles
-
-### Backend Stack
-- Express.js API server (port 3002)
-- sql.js (SQLite, persisted to `backend/src/data.db`)
-- multer for file uploads (max 1GB/file)
-- xlsx for Excel generation
-
-### API Mock/Real Toggle
-
-`src/api/index.js` controls whether the frontend uses mock data or the real backend:
-- `USE_MOCK = true` — all API calls go through `src/api/mockService.js` (in-memory mock data)
-- `USE_MOCK = false` — calls go to `API_BASE_URL` (default: `http://localhost:3002`)
-
-Each API function in `src/api/project.js`, `src/api/attachment.js`, etc. checks `USE_MOCK` and delegates accordingly. When adding new API endpoints, follow this pattern.
-
-### Auth Model
-
-- JWT-like token stored in `localStorage` as `accessToken`
-- Token expires after 7 days (checked in router guard)
-- User info stored in `localStorage` as `userInfo` (JSON)
-- Roles: `ADMIN` (full access including user management) and `USER`
-- Default credentials: `admin` / `admin123`
-
-### Key Business Logic
-
-**Project phases** (`constants/project.js` — `PROJECT_PHASES`): 10 stages from contract signing through archival.
-
-**Material types** (`constants/project.js` — `MATERIAL_LIST`): 9 standard document types required for archival (contracts, reports, photos, etc.).
-
-**File uploads**: Only `.pdf`, `.doc`, `.docx`, `.jpg`, `.jpeg`. Size limits vary by type (PDF 50MB, Word 100MB, images 10MB). Images auto-compressed. SHA-256 integrity verification on upload.
-
-**Project archival**: Validates that all 9 required material types have attachments and construction progress is 100% before allowing archive.
-
-**Gantt chart**: Uses 5 phase time fields (contract_sign_time, survey_start_time, construction_start_time, report_submit_time, archive_time) for colored segment display.
-
-## Commands
+## 开发命令
 
 ```bash
-# Frontend
-npm install
-npm run dev              # Dev server on port 5173 (with --host)
-npm run build            # Production build → dist/
+# 前端（根目录）
+npm install              # 安装依赖
+npm run dev              # 启动开发服务器 (端口 5173, --host)
+npm run build            # 生产构建 → dist/
+npm run test             # Vitest 交互模式
+npm run test:run         # Vitest 单次运行
+npm run test:coverage    # Vitest + 覆盖率报告
+npm run test:e2e         # Playwright E2E 测试
+npm run test:e2e:ui     # Playwright E2E 交互界面
 
-# Backend (from backend/)
-npm install
-node src/index.js        # API server on port 3002
+# 后端（backend/ 目录 — 生产版）
+cd backend
+npm install              # 安装后端依赖
+npm start                # 启动后端 (端口 3002)
 
-# Testing
-npm run test             # Vitest watch mode
-npm run test:run         # Vitest single run
-npm run test:coverage    # With coverage
-npm run test:e2e         # Playwright E2E (requires backend running on :3002)
-npm run test:e2e:ui      # Playwright with UI
+# 后端种子数据
+node backend/seed-real-data.js   # 填充测试数据到 backend/src/data.db
 ```
 
-Run a single test file:
-```bash
-npx vitest run src/test/api/project.test.js
+## 技术栈
+
+| 层 | 技术 | 版本 |
+|---|---|---|
+| 框架 | Vue 3 (Composition API) | 3.5 |
+| 构建 | Vite | 8 |
+| UI | Element Plus (中文) | 2.14 |
+| 状态 | Pinia | 2.3 |
+| 路由 | Vue Router 4 | 4.6 |
+| HTTP | Axios | 1.16 |
+| 图表 | ECharts | 6.1 |
+| 地图 | OpenLayers | 10.9 |
+| 日期 | dayjs | 1.11 |
+| Excel | xlsx | 0.18 |
+| 测试 | Vitest + @vue/test-utils + Playwright | 4.1 / 1.60 |
+| 后端 | Express + sql.js (SQLite WASM) | 4.18 |
+| 部署 | IIS + PM2 (Windows Server) | — |
+
+## 架构核心
+
+### 双后端目录
+
+- **`backend/`** — 生产后端，更成熟的实现，数据库 `backend/src/data.db`（预填充）
+- **`server/`** — 开发测试后端，功能更简
+- 两者都是 Express + SQL.js，端口均为 3002，**当前以 `backend/` 为准**
+- Vite 开发服务器将 `/api` 代理到 `http://localhost:3002`
+
+### Mock 开发模式
+
+所有 API 模块都有 `USE_MOCK` 开关（见 `src/api/index.js`）。设为 `true` 时走 `src/api/mockService.js`，完全离线运行前端，无需启动后端。
+
+### 认证流程
+
+- Access Token 有效期 **2 小时**，Refresh Token **7 天**
+- 路由守卫 `src/router/index.js`：检查 token，过期自动静默刷新
+- Axios 拦截器 `src/api/request.js`：401 时排队重放请求（防止并发刷新）
+- Token 存储在 localStorage：`accessToken`、`refreshToken`、`loginTime`
+
+### 项目缓存策略
+
+`src/stores/project.js` 实现了 **stale-while-revalidate**：
+- 新鲜窗口 15 分钟 → 直接返回缓存
+- 15-20 分钟 → 返回缓存 + 后台静默刷新
+- 超过 20 分钟或手动标记 `needsRefresh` → 强制拉取
+
+### 10 阶段项目流程
+
+`src/constants/project.js` 中 `PROJECT_PHASES`：
+合同待签订 → 踏勘待进行 → 踏勘已完成 → 进场待审批 → 勘探进行中 → 勘探已完成 → 报告待审核 → 报告已审批 → 结款待完成 → 已归档
+
+### 9 类标准归档材料
+
+`src/constants/project.js` 中 `MATERIAL_LIST`：合同会签单、法律审核意见书、合同、勘探日记、验收单、照片册、探孔登记表、勘探报告、电子文件
+
+### GIS 支持
+
+`src/utils/geoParser.js` — 统一解析 GeoJSON/KML/KMZ/Shapefile，返回 `{geojson, metadata, format}`
+`src/composables/useBoundaryUpload.js` — 地块边界上传状态机 (idle→parsing→preview→uploading→success/error)
+
+### 布局系统
+
+`src/App.vue` 三种布局模式：
+1. **Login** — 全屏独立布局
+2. **Cockpit** — 全屏驾驶舱 (z-index 9999)
+3. **默认** — 顶部导航 + 侧边栏 + 内容区，极光渐变背景 + 毛玻璃效果
+
+侧边栏菜单分三组：项目管理（决策看板/项目列表/归档）、项目跟踪（流程/进度/甘特图/统计/地图）、系统设置（通讯录/设置/回收站-仅管理员）
+
+## 目录约定
+
+```
+src/
+├── api/           # API 接口（每个文件对应一个业务域）
+├── assets/styles/ # 全局 SCSS 样式
+├── components/    # 全局可复用组件
+├── composables/   # Vue Composition API 组合式函数
+├── constants/     # 常量定义（项目类型、状态、材料清单）
+├── router/        # 路由配置（含守卫）
+├── stores/        # Pinia 状态管理
+├── test/          # Vitest 测试文件
+├── utils/         # 工具函数
+└── views/         # 页面组件（按业务模块分子目录）
+backend/           # 生产后端（Express + SQL.js）
+server/            # 开发后端（Express + SQL.js）
+archiver/          # 归档工具脚本
 ```
 
-## Key API Endpoints
+## 修改边界
 
-**Projects**: `GET/POST /api/projects`, `GET/PUT/DELETE /api/projects/:id`, `POST /api/projects/:id/archive`, `POST /api/projects/:id/unarchive`
+- **不要**修改密钥、环境变量和生产配置
+- **不要**删除用户数据、迁移文件和历史记录
+- **不要**自动执行 `git push` 或触发部署
+- 需要破坏性操作时先停止并询问
+- 前后端通信使用 `/api` 前缀，由 Vite 代理或 IIS URL Rewrite 转发
 
-**Attachments**: `GET/POST /api/projects/:projectId/attachments`, `DELETE /api/attachments/:id`
+## 测试
 
-**Import/Export**: `GET /api/project/template`, `POST /api/project/import`, `GET /api/projects/export`
-
-**Address Book**: `GET/POST /api/address-book`, `GET /api/address-book/template`, `POST /api/address-book/import/excel`
-
-**Auth**: login/logout endpoints in `src/api/auth.js`
-
-**Other**: `GET /api/health`, `GET /api/statistics`
-
-## Database Schema
-
-**projects** — Core project data: name, type, location (province/city/district/address), area, status, urgency (1-3), process_phase (1-6), entrusting_unit, team_leader, business_progress (JSON), construction_progress (JSON), is_archived, phase timestamps.
-
-**attachments** — Linked via project_id + material_type_id (9 standard types). Includes md5_hash and original_size for integrity verification.
-
-**events** — Project timeline entries with event type, progress, payment_amount, remark.
-
-**contacts** — Address book: name, unit, position, phone, email.
-
-**users** — User accounts with role (ADMIN/USER). Default: admin/admin123.
-
-## Deployment
-
-Production runs on Alibaba Cloud ECS (`47.96.156.226`):
-- **Frontend**: IIS serves `dist/` on port 80 with URL rewrite (Vue Router fallback) and reverse proxy for `/api` → `localhost:3002`
-- **Backend**: PM2-managed Node.js (`pm2 start src/index.js --name lz-backend`)
-- **Full guide**: `../阿里云服务器部署指南.md`
-
-## Testing
-
-- `src/test/api/` — Unit tests for API service functions
-- `src/test/e2e/` — Playwright end-to-end tests (project workflow, attachments, data persistence, import/export)
-- `src/test/utils/` — Utility function tests (file helpers)
-- `src/test/components/` — Vue component tests
-- Vitest config in `vite.config.js` under `test` key (jsdom environment, setup: `src/test/setup.js`)
+- 测试文件位于 `src/test/`，命名 `*.test.js`
+- Vitest 配置在 `vite.config.js` 的 `test` 字段：jsdom 环境，全局 API 启用
+- 测试覆盖：API 层（project/attachment/addressBook）、工具函数（file）、组件（ProjectAttachmentModal）
+- E2E 测试使用 Playwright，配置见 `playwright.config.js`（如存在）

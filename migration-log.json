@@ -1,0 +1,201 @@
+[
+  {
+    "projectId": "aa2a0a02-4716-499f-83a5-f19689f2ca42",
+    "projectName": "经八街(新吉路-纬十路)道路新建工程考古勘探项目",
+    "oldPhase": 5,
+    "newPhase": 5,
+    "reason": "有收款记录(2026.05/48242.5) → 结款归档",
+    "needsReview": false,
+    "businessProgress": {
+      "totalAmount": 48242.5,
+      "receivedAmount": 2026.05,
+      "paymentProgress": 0
+    },
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  },
+  {
+    "projectId": "ba6ca4b5-ab33-4bbb-9b7e-d789c6b582bd",
+    "projectName": "新材料产业园二期（扩园）横七路待用地块考古勘探项目",
+    "oldPhase": 5,
+    "newPhase": 5,
+    "reason": "有收款记录(2026.05/22497.5) → 结款归档",
+    "needsReview": false,
+    "businessProgress": {
+      "totalAmount": 22497.5,
+      "receivedAmount": 2026.05,
+      "paymentProgress": 0
+    },
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  },
+  {
+    "projectId": "940cb037-fd78-45be-bb83-e2f6a0250418",
+    "projectName": "桐琴镇众岫公司以北待用地块（一）考古勘探项目",
+    "oldPhase": 5,
+    "newPhase": 3,
+    "reason": "信息不足，默认 → 进场勘探(勘探中) [需人工确认]",
+    "needsReview": true,
+    "businessProgress": {
+      "totalAmount": 77753,
+      "receivedAmount": 0,
+      "paymentProgress": 0
+    },
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  },
+  {
+    "projectId": "7d37e9d2-182e-4df5-a48c-b6e19a8f81ae",
+    "projectName": "鞋塘高速出口地块一考古勘探项目",
+    "oldPhase": 5,
+    "newPhase": 3,
+    "reason": "信息不足，默认 → 进场勘探(勘探中) [需人工确认]",
+    "needsReview": true,
+    "businessProgress": {
+      "totalAmount": 58849,
+      "receivedAmount": 0,
+      "paymentProgress": 0
+    },
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  },
+  {
+    "projectId": "20f75a07-88eb-4c3e-bce3-b0944e75743b",
+    "projectName": "口岸路(城北路-文盛路）市政工程考古勘探项目",
+    "oldPhase": 5,
+    "newPhase": 3,
+    "reason": "信息不足，默认 → 进场勘探(勘探中) [需人工确认]",
+    "needsReview": true,
+    "businessProgress": {
+      "totalAmount": 44073.18,
+      "receivedAmount": 0,
+      "paymentProgress": 0
+    },
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  },
+  {
+    "projectId": "8cc59534-9697-449f-ad0b-a3c94de8ce0c",
+    "projectName": "金华市义乌市义乌港西地块考古勘探项目",
+    "oldPhase": 5,
+    "newPhase": 3,
+    "reason": "信息不足，默认 → 进场勘探(勘探中) [需人工确认]",
+    "needsReview": true,
+    "businessProgress": {
+      "totalAmount": 66393.75,
+      "receivedAmount": 0,
+      "paymentProgress": 0
+    },
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  },
+  {
+    "projectId": "84c47d0b-88cf-4c50-b244-eab484901fde",
+    "projectName": "东阳市南马镇后葛线以东、环镇北路以南工业拟出让项目地块考古勘探项目",
+    "oldPhase": 5,
+    "newPhase": 3,
+    "reason": "信息不足，默认 → 进场勘探(勘探中) [需人工确认]",
+    "needsReview": true,
+    "businessProgress": {
+      "totalAmount": 34853.5,
+      "receivedAmount": 0,
+      "paymentProgress": 0
+    },
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  },
+  {
+    "projectId": "a87719e9-48e5-4ee5-970a-31d0e18557dc",
+    "projectName": "附件测试项目_1780556639496",
+    "oldPhase": 1,
+    "newPhase": 1,
+    "reason": "旧阶段1(合同签订) → 新阶段1(合同签订)，保持不变",
+    "needsReview": false,
+    "businessProgress": {},
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  },
+  {
+    "projectId": "638de1f4-5804-4601-8388-613af3f54ee3",
+    "projectName": "附件测试项目_1780557319140",
+    "oldPhase": 1,
+    "newPhase": 1,
+    "reason": "旧阶段1(合同签订) → 新阶段1(合同签订)，保持不变",
+    "needsReview": false,
+    "businessProgress": {},
+    "milestones": {
+      "contractSignTime": null,
+      "surveyEndTime": null,
+      "constructionStartTime": null,
+      "projectCompletionTime": null,
+      "projectAcceptanceTime": null,
+      "reportSubmitTime": null,
+      "approvalTime": null,
+      "archiveTime": null
+    }
+  }
+]

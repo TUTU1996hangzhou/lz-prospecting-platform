@@ -1,3 +1,4 @@
+<!-- 文件预览弹窗 — 图片/PDF弹窗预览 -->
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -129,9 +130,10 @@ const handleClose = () => {
 <style scoped lang="scss">
 .file-preview-dialog {
   :deep(.el-dialog__header) {
-    padding: 12px 20px;
-    border-bottom: 1px solid #E4E7ED;
+    padding: 14px 24px;
+    border-bottom: 1px solid hsl(0 0% 100% / 0.35);
     margin: 0;
+    background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.05);
   }
 
   :deep(.el-dialog__body) {
@@ -139,8 +141,8 @@ const handleClose = () => {
   }
 
   :deep(.el-dialog__headerbtn) {
-    top: 12px;
-    right: 12px;
+    top: 14px;
+    right: 14px;
   }
 }
 
@@ -152,7 +154,7 @@ const handleClose = () => {
   .file-name {
     font-size: 16px;
     font-weight: 600;
-    color: #303133;
+    color: hsl(var(--foreground));
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -160,7 +162,7 @@ const handleClose = () => {
 
   .file-size {
     font-size: 13px;
-    color: #909399;
+    color: hsl(var(--muted-foreground));
   }
 }
 
@@ -170,7 +172,7 @@ const handleClose = () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #F5F7FA;
+  background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.03);
   overflow: hidden;
 }
 
@@ -186,6 +188,7 @@ const handleClose = () => {
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+    border-radius: 4px;
   }
 }
 
@@ -208,20 +211,58 @@ const handleClose = () => {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  color: #606266;
+  color: hsl(var(--muted-foreground));
 
   .el-icon {
     font-size: 48px;
-    color: #909399;
+    color: hsl(var(--muted-foreground));
+    opacity: 0.6;
   }
 }
 
 .preview-error {
-  color: #F56C6C;
+  color: hsl(var(--danger-h) var(--danger-s) var(--danger-l));
 }
 
 .hint {
   font-size: 13px;
-  color: #909399;
+  color: hsl(var(--muted-foreground));
+}
+
+/* Dark mode overrides */
+:global(html.dark) {
+  .file-preview-dialog {
+    :deep(.el-dialog__header) {
+      border-bottom-color: hsl(230 20% 22%);
+      background: hsl(230 25% 12% / 0.5);
+    }
+  }
+
+  .preview-content {
+    background: hsl(230 25% 10%);
+  }
+
+  .preview-header {
+    .file-name {
+      color: hsl(210 40% 98%);
+    }
+    .file-size {
+      color: hsl(218 18% 58%);
+    }
+  }
+
+  .preview-loading,
+  .preview-error,
+  .unsupported-preview {
+    color: hsl(218 18% 60%);
+
+    .el-icon {
+      color: hsl(218 18% 50%);
+    }
+  }
+
+  .hint {
+    color: hsl(218 18% 50%);
+  }
 }
 </style>

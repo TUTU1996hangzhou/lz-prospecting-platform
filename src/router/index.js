@@ -2,6 +2,10 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
 
+// Token 有效期配置
+const ACCESS_TOKEN_TTL = 2 * 60 * 60 * 1000   // Access Token：2小时
+const REFRESH_TOKEN_TTL = 7 * 24 * 60 * 60 * 1000 // Refresh Token：7天
+
 const routes = [
   {
     path: '/',
@@ -27,55 +31,53 @@ const routes = [
     }
   },
   {
-    path: '/project-process',
-    name: 'ProjectProcess',
-    component: () => import('../views/process/ProjectProcess.vue'),
-    meta: {
-      title: '项目流程',
-      menuIndex: 'ProjectProcess',
-      requiresAuth: true
-    }
-  },
-  {
-    path: '/progress',
-    name: 'Progress',
-    component: () => import('../views/progress/Progress.vue'),
-    meta: {
-      title: '进度管理',
-      menuIndex: 'Progress',
-      requiresAuth: true
-    }
-  },
-  {
-    path: '/gantt',
-    name: 'Gantt',
-    component: () => import('../views/progress/Gantt.vue'),
-    meta: {
-      title: '项目甘特图',
-      menuIndex: 'Gantt',
-      requiresAuth: true
-    }
-  },
-  {
     path: '/archive',
     name: 'Archive',
-    component: () => import('../views/archive/Archive.vue'),
+    component: () => import('../views/project/ProjectArchiveList.vue'),
     meta: {
       title: '归档项目',
       menuIndex: 'Archive',
       requiresAuth: true
     }
   },
+  // 旧统计分析页已合并到统计报表 /reports，保留重定向兼容书签
+  { path: '/statistics', redirect: '/reports' },
+  // ===== 新页面路由（Day 2-3 重构） =====
   {
-    path: '/statistics',
-    name: 'Statistics',
-    component: () => import('../views/Statistics.vue'),
+    path: '/progress-tracking',
+    name: 'ProgressTracking',
+    component: () => import('../views/tracking/ProgressTracking.vue'),
     meta: {
-      title: '统计分析',
-      menuIndex: 'Statistics',
+      title: '进度跟踪',
+      menuIndex: 'ProgressTracking',
       requiresAuth: true
     }
   },
+  {
+    path: '/timeline',
+    name: 'Timeline',
+    component: () => import('../views/tracking/Timeline.vue'),
+    meta: {
+      title: '时间线',
+      menuIndex: 'Timeline',
+      requiresAuth: true
+    }
+  },
+  {
+    path: '/reports',
+    name: 'Reports',
+    component: () => import('../views/tracking/Reports.vue'),
+    meta: {
+      title: '统计报表',
+      menuIndex: 'Reports',
+      requiresAuth: true
+    }
+  },
+  // ===== 旧路径重定向（兼容） =====
+  { path: '/project-process', redirect: '/progress-tracking' },
+  { path: '/progress', redirect: '/progress-tracking' },
+  { path: '/gantt', redirect: '/timeline' },
+  { path: '/statistics-old', redirect: '/reports' },
   {
     path: '/address-book',
     name: 'AddressBook',
@@ -88,14 +90,8 @@ const routes = [
   },
   {
     path: '/user-management',
-    name: 'UserManagement',
-    component: () => import('../views/system/UserManagement.vue'),
-    meta: {
-      title: '用户管理',
-      menuIndex: 'UserManagement',
-      requiresAuth: true,
-      roles: ['ADMIN']
-    }
+    redirect: '/settings',
+    meta: { requiresAuth: false }
   },
   {
     path: '/cockpit',
@@ -143,6 +139,37 @@ const routes = [
     }
   },
   {
+    path: '/dashboard',
+    name: 'Dashboard',
+    component: () => import('../views/dashboard/Dashboard.vue'),
+    meta: {
+      title: '经营决策看板',
+      menuIndex: 'Dashboard',
+      requiresAuth: true
+    }
+  },
+  {
+    path: '/settings',
+    name: 'Settings',
+    component: () => import('../views/system/Settings.vue'),
+    meta: {
+      title: '系统设置',
+      menuIndex: 'Settings',
+      requiresAuth: true
+    }
+  },
+  {
+    path: '/recycle-bin',
+    name: 'RecycleBin',
+    component: () => import('../views/recycle/RecycleBin.vue'),
+    meta: {
+      title: '回收站',
+      menuIndex: 'RecycleBin',
+      requiresAuth: true,
+      roles: ['ADMIN']
+    }
+  },
+  {
     path: '/:pathMatch(.*)*',
     name: 'NotFound',
     redirect: '/project-list',
@@ -155,25 +182,69 @@ const router = createRouter({
   routes
 })
 
-// 路由守卫
-router.beforeEach((to, from, next) => {
+/**
+ * 全局路由守卫（导航拦截器）
+ *
+ * 【每次页面跳转都会经过这里，按顺序检查】
+ *
+ *  用户点击链接 / 输入URL
+ *        ↓
+ *  ① 更新页面标题
+ *        ↓
+ *  ② 是登录页？ → 是 → 直接放行（还没登录呢）
+ *        ↓ 否
+ *  ③ 有 Token 吗？ → 没有 → 踢到登录页
+ *        ↓ 有
+ *  ④ Refresh Token 过期了吗？（7天）
+ *     → 过期 → 踢到登录页，清除所有缓存
+ *        ↓ 未过期
+ *  ⑤ Access Token 过期了吗？（2小时）
+ *     → 过期 → 静默用 Refresh Token 换新的（用户无感知）
+ *        ↓ 刷新成功
+ *  ⑥ 需要特定角色吗？（如回收站只允许 ADMIN）
+ *     → 角色不匹配 → 提示"无权限"，退回项目列表
+ *        ↓ 通过
+ *  ⑦ 放行，进入目标页面
+ */
+router.beforeEach(async (to, from, next) => {
+  // ① 设置页面标题
   if (to.meta.title) {
     document.title = `${to.meta.title} - 良渚古城资产公司勘探项目管理平台`
   }
 
-  // 检查是否需要登录
+  // ② 登录页直接放行
+  if (to.name === 'Login') {
+    next()
+    return
+  }
+
+  // ③④⑤ Token 校验（标记了 requiresAuth 的页面才需要）
   if (to.meta.requiresAuth !== false) {
     const authStore = useAuthStore()
-    authStore.restoreFromStorage()
+    const token = authStore.accessToken || localStorage.getItem('accessToken')
+    const loginTime = parseInt(localStorage.getItem('loginTime')) || 0
 
-    // 检查 token 是否过期
-    if (!authStore.accessToken || authStore.isRefreshTokenExpired) {
+    // ④ Refresh Token 7天过期 → 彻底登出
+    const refreshExpired = !loginTime || (Date.now() - loginTime) > REFRESH_TOKEN_TTL
+    if (!token || refreshExpired) {
       authStore.logout()
-      next({ name: 'Login' })
+      next({ name: 'Login', replace: true })
       return
     }
 
-    // 检查角色权限
+    // ⑤ Access Token 2小时过期 → 静默刷新（用户无感知）
+    const accessExpired = !loginTime || (Date.now() - loginTime) > ACCESS_TOKEN_TTL
+    if (accessExpired) {
+      try {
+        await authStore.refreshAccessToken()
+      } catch {
+        authStore.logout()
+        next({ name: 'Login', replace: true })
+        return
+      }
+    }
+
+    // ⑥ 角色权限检查（routes 中配置了 roles: ['ADMIN'] 的页面）
     if (to.meta.roles && to.meta.roles.length > 0) {
       if (!authStore.hasRole(to.meta.roles)) {
         ElMessage.warning('无访问权限')
@@ -183,6 +254,7 @@ router.beforeEach((to, from, next) => {
     }
   }
 
+  // ⑦ 一切正常，放行
   next()
 })
 

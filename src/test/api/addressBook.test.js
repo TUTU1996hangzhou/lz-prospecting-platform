@@ -2,11 +2,14 @@ import { describe, it, expect, beforeAll } from 'vitest'
 
 const API_BASE = 'http://localhost:3002'
 
+let authToken = null
+
 async function apiRequest(method, path, body = null) {
-  const options = {
-    method,
-    headers: { 'Content-Type': 'application/json' }
+  const headers = { 'Content-Type': 'application/json' }
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`
   }
+  const options = { method, headers }
   if (body) {
     options.body = JSON.stringify(body)
   }
@@ -26,10 +29,20 @@ describe('Address Book API Tests', () => {
 
   let createdContactId = null
 
+  beforeAll(async () => {
+    const result = await apiRequest('POST', '/api/auth/login', {
+      username: 'admin',
+      password: 'admin123'
+    })
+    if (result.code === 200) {
+      authToken = result.data.accessToken || result.data.token
+    }
+  })
+
   it('GET /api/address-book - should return contacts list', async () => {
     const result = await apiRequest('GET', '/api/address-book')
     expect(result.code).toBe(200)
-    expect(Array.isArray(result.data)).toBe(true)
+    expect(Array.isArray(result.data.records)).toBe(true)
   })
 
   it('POST /api/address-book - should create a contact', async () => {
@@ -43,7 +56,7 @@ describe('Address Book API Tests', () => {
     const result = await apiRequest('GET', '/api/address-book')
     expect(result.code).toBe(200)
     // Find the contact we just created
-    const found = result.data.find(c => c.id === createdContactId)
+    const found = result.data.records.find(c => c.id === createdContactId)
     expect(found).toBeDefined()
     expect(found.name).toBe(testContact.name)
   })
@@ -78,7 +91,7 @@ describe('Address Book API Tests', () => {
     }
     const result = await apiRequest('GET', '/api/address-book')
     expect(result.code).toBe(200)
-    const found = result.data.find(c => c.id === createdContactId)
+    const found = result.data.records.find(c => c.id === createdContactId)
     expect(found).toBeUndefined()
   })
 })
@@ -87,7 +100,7 @@ describe('Address Book Search Tests', () => {
   it('GET /api/address-book?keyword= - should filter by keyword', async () => {
     const result = await apiRequest('GET', '/api/address-book?keyword=测试')
     expect(result.code).toBe(200)
-    expect(Array.isArray(result.data)).toBe(true)
+    expect(Array.isArray(result.data.records)).toBe(true)
   })
 })
 
@@ -95,7 +108,11 @@ describe('Contact Import/Export Tests', () => {
   it('GET /api/address-book/template - should return Excel template file', async () => {
     // Template endpoint returns binary file (Excel), not JSON
     // We test that it returns successfully by checking response headers
-    const response = await fetch(`${API_BASE}/api/address-book/template`)
+    const headers = {}
+    if (authToken) {
+      headers['Authorization'] = `Bearer ${authToken}`
+    }
+    const response = await fetch(`${API_BASE}/api/address-book/template`, { headers })
     expect(response.ok).toBeTruthy()
     const contentType = response.headers.get('content-type')
     expect(contentType).toContain('spreadsheetml')

@@ -1,81 +1,40 @@
+/** 用户 API 模块 — 用户CRUD + 密码重置（管理员功能） */
 import request from './request'
-import { USE_MOCK } from './index'
+import { withMock } from './index'
 import mockService from './mockService'
 
 // 获取用户列表
-export function getUserList(params) {
-  if (USE_MOCK) {
-    return mockService.mockGetUserList(params)
-  }
-  return request({
-    url: '/api/users',
-    method: 'get',
-    params
-  })
-}
+export const getUserList = withMock(
+  (params) => request({ url: '/api/users', method: 'get', params }),
+  mockService.mockGetUserList
+)
 
 // 获取用户详情
-export function getUserDetail(id) {
-  if (USE_MOCK) {
-    return mockService.mockGetUserDetail(id)
-  }
-  return request({
-    url: `/api/users/${id}`,
-    method: 'get'
-  })
-}
+export const getUserDetail = withMock(
+  (id) => request({ url: `/api/users/${id}`, method: 'get' }),
+  mockService.mockGetUserDetail
+)
 
 // 创建用户
-export function createUser(data) {
-  if (USE_MOCK) {
-    return mockService.mockCreateUser(data)
-  }
-  return request({
-    url: '/api/users',
-    method: 'post',
-    data
-  })
-}
+export const createUser = withMock(
+  (data) => request({ url: '/api/users', method: 'post', data }),
+  mockService.mockCreateUser
+)
 
 // 更新用户
-export function updateUser(id, data) {
-  if (USE_MOCK) {
-    return mockService.mockUpdateUser(id, data)
-  }
-  return request({
-    url: `/api/users/${id}`,
-    method: 'put',
-    data
-  })
-}
+export const updateUser = withMock(
+  (id, data) => request({ url: `/api/users/${id}`, method: 'put', data }),
+  mockService.mockUpdateUser
+)
 
 // 删除用户
-export function deleteUser(id) {
-  if (USE_MOCK) {
-    return mockService.mockDeleteUser(id)
-  }
-  return request({
-    url: `/api/users/${id}`,
-    method: 'delete'
-  })
-}
+export const deleteUser = withMock(
+  (id) => request({ url: `/api/users/${id}`, method: 'delete' }),
+  mockService.mockDeleteUser
+)
 
 // 重置密码
-export function resetPassword(id) {
-  if (USE_MOCK) {
-    return mockService.mockResetPassword(id)
-  }
-  return request({
-    url: `/api/users/${id}/reset-password`,
-    method: 'post'
-  })
-}
-
-export default {
-  getUserList,
-  getUserDetail,
-  createUser,
-  updateUser,
-  deleteUser,
-  resetPassword
-}
+export const resetPassword = withMock(
+  (id) => request({ url: `/api/users/${id}/reset-password`, method: 'post' }),
+  mockService.mockResetPassword
+)

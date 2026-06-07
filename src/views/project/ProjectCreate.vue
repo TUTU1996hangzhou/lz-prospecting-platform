@@ -1,9 +1,11 @@
+<!-- 新建项目 — 表单录入 + 浙江省区县级联选择 + 面积金额自动计算 -->
 <script setup>
-import { ref, reactive, onMounted, computed } from 'vue'
+import { ref, reactive, onMounted, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getProjectTypes, createProject } from '../../api/project'
 import { addContact, getAddressBookList } from '../../api/addressBook'
+import { getDictionaryByType } from '../../api/dictionary'
 
 const router = useRouter()
 const loading = ref(false)
@@ -12,6 +14,7 @@ const formRef = ref(null)
 
 // 项目类型选项
 const projectTypeOptions = ref([])
+const siteStatusOptions = ref([])
 
 // 日期选择器快捷选项
 const dateShortcuts = [
@@ -384,9 +387,24 @@ const handleRegionChange = (value) => {
   }
 }
 
+// 面积变化时自动计算合同金额（面积 * 2.5元）
+watch(() => formData.area, (newArea) => {
+  if (newArea && newArea > 0) {
+    formData.businessProgress.totalAmount = parseFloat((newArea * 2.5).toFixed(2))
+  }
+})
+
+const fetchSiteStatus = async () => {
+  try {
+    const res = await getDictionaryByType('勘探状态')
+    siteStatusOptions.value = (res.data || []).map(i => ({ label: i.label, value: i.value }))
+  } catch (e) { /* fallback */ }
+}
+
 onMounted(() => {
   fetchProjectTypes()
   fetchContactList()
+  fetchSiteStatus()
 })
 </script>
 
@@ -574,10 +592,7 @@ onMounted(() => {
           <el-col :span="8">
             <el-form-item label="现场状态">
               <el-select v-model="formData.constructionProgress.siteStatus" placeholder="请选择" style="width: 100%">
-                <el-option label="准备进场" value="准备进场" />
-                <el-option label="进行中" value="进行中" />
-                <el-option label="暂停" value="暂停" />
-                <el-option label="已完成" value="已完成" />
+                <el-option v-for="s in siteStatusOptions" :key="s.value" :label="s.label" :value="s.value" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -624,14 +639,70 @@ onMounted(() => {
 
 <style scoped lang="scss">
 .project-create-page {
+  :deep(.el-card) {
+    background: var(--glass-bg);
+    backdrop-filter: saturate(var(--glass-saturate)) blur(var(--glass-blur));
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--shadow-glass), var(--glass-inner-glow);
+    border-radius: 20px;
+  }
+
   .card-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
+
+    span {
+      font-size: 24px;
+      font-weight: 800;
+      color: hsl(var(--foreground));
+    }
   }
 
   .project-form {
     max-width: 1000px;
+
+    :deep(.el-divider__text) {
+      font-size: 16px;
+      font-weight: 700;
+      color: hsl(var(--foreground));
+      background: var(--glass-bg);
+      padding: 0 16px;
+    }
+
+    :deep(.el-divider::before),
+    :deep(.el-divider::after) {
+      border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.15);
+    }
+
+    :deep(.el-form-item__label) {
+      font-weight: 600;
+      color: hsl(var(--foreground));
+    }
+  }
+
+  // 表单操作按钮区域
+  :deep(.el-form-item:last-child) {
+    .el-button {
+      border-radius: 12px;
+      padding: 10px 24px;
+    }
+  }
+}
+
+// 暗色模式
+:global(html.dark) {
+  .project-create-page {
+    :deep(.el-card) {
+      background: var(--glass-bg);
+      border-color: var(--glass-border);
+    }
+
+    .project-form {
+      :deep(.el-divider__text) {
+        background: var(--glass-bg);
+      }
+    }
   }
 }
 </style>

@@ -2,84 +2,146 @@ import { defineStore } from 'pinia'
 import {
   getProjectList,
   getProjectDetail,
-  getProjectStatistics
+  getProjectStatistics,
+  startPhase,
+  completePhase,
+  updateMilestones,
+  recordPayment
 } from '../api/project'
+import { deriveSubStatus } from '../constants/project'
+import { useDictionaryStore } from './dictionary'
 import dayjs from 'dayjs'
 
 /**
- * 项目数据状态管理
- * 集中管理项目列表、当前详情、统计数据
- * 避免各组件重复请求
+ * 项目数据状态管理 (Pinia Store)
+ *
+ * 【核心价值】所有页面共享同一份项目数据，不用每个页面各自请求。
+ * 看板、进度跟踪、时间线、驾驶舱 → 都读这里的 list 和 statistics。
+ *
+ * 【SWR 缓存策略】（Stale-While-Revalidate）
+ * 类似"先用旧数据顶着，后台偷偷刷新"：
+ * ┌─────────────────┬──────────────────┬──────────────────────┐
+ * │  距上次请求时间   │     策略          │      用户体验         │
+ * ├─────────────────┼──────────────────┼──────────────────────┤
+ * │ < 15 分钟        │ 直接用缓存        │ 秒开，不等待          │
+ * │ 15~20 分钟       │ 先用缓存+后台刷新  │ 不卡顿，数据最终一致   │
+ * │ > 20 分钟        │ 强制拉新数据      │ 显示 loading          │
+ * │ 手动 needsRefresh │ 强制拉新数据      │ 增删改后立即同步       │
+ * └─────────────────┴──────────────────┴──────────────────────┘
  */
 export const useProjectStore = defineStore('project', {
   state: () => ({
-    // 项目列表
+    /** 项目列表（核心数据，所有页面共享） */
     list: [],
-    // 列表总数
+    /** 项目总数 */
     total: 0,
-    // 列表加载状态
+    /** 列表是否正在加载 */
     listLoading: false,
-    // 当前页码
+    /** 当前页码 */
     currentPage: 1,
-    // 每页条数
+    /** 每页条数 */
     pageSize: 20,
-    // 列表查询参数（关键词、筛选等）
+    /** 列表查询参数（关键词、类型筛选等） */
     listQuery: {},
-    // 当前查看的项目详情
+    /** 当前查看的项目详情（ProjectDetail 页面使用） */
     currentDetail: null,
-    // 详情加载状态
+    /** 详情是否正在加载 */
     detailLoading: false,
-    // 项目统计数据
+    /** 统计数据（Dashboard / Reports 页面使用） */
     statistics: null,
-    // 统计加载状态
+    /** 统计数据是否正在加载 */
     statisticsLoading: false,
-    // 最后一次列表拉取时间（用于缓存判断）
+    /** 最后一次列表拉取的时间戳（SWR 缓存判断依据） */
     lastFetchTime: 0,
-    // 统计数据最后拉取时间
+    /** 统计数据最后拉取时间 */
     statsLastFetchTime: 0,
-    // 数据是否需要刷新（其他页面修改后设为 true）
+    /** 标记数据需要强制刷新（增删改操作后设为 true） */
     needsRefresh: false,
-    // 缓存有效期（毫秒）- 默认15分钟
+    /** SWR 缓存有效期：15 分钟 */
     cacheTTL: 15 * 60 * 1000,
-    // stale-while-revalidate 宽限期（额外缓存5分钟）
-    staleTimeout: 5 * 60 * 1000
+    /** SWR 宽限期：缓存过期后再多撑 5 分钟（赶时间的人不等待） */
+    staleTimeout: 5 * 60 * 1000,
+    /** 合同总额汇总 */
+    totalContractAmount: 0,
+    /** 已收款汇总 */
+    paidAmount: 0,
+    /** 收款状态 */
+    paymentStatus: 'unknown',
   }),
 
   getters: {
-    /** 按阶段分组 */
+    /** 按大阶段分组（5组） — 阶段列表从字典动态获取 */
     projectsByPhase: (state) => {
-      const phases = {
-        1: { name: '合同签订', color: '#2D5B99', projects: [] },
-        2: { name: '现场踏勘', color: '#3A7D44', projects: [] },
-        3: { name: '进场勘探', color: '#D97706', projects: [] },
-        4: { name: '报告审核', color: '#7C3AED', projects: [] },
-        5: { name: '结款归档', color: '#10B981', projects: [] }
+      let phases
+      try {
+        const dictStore = useDictionaryStore()
+        phases = dictStore.projectPhases
+      } catch {
+        phases = []
       }
+      const groups = {}
+      phases.forEach(p => {
+        groups[p.id] = { name: p.name, color: p.color || '#9ca3af', projects: [] }
+      })
       state.list.forEach(p => {
         const phase = p.processPhase || 1
-        if (phases[phase]) {
-          phases[phase].projects.push(p)
-        }
+        if (groups[phase]) groups[phase].projects.push(p)
       })
-      return Object.values(phases)
+      return Object.values(groups)
     },
 
-    /** 阶段统计 */
+    /** 阶段统计（含子状态） */
     phaseStats: (state) => {
-      const phases = [
-        { name: '合同签订', count: 0, color: '#2D5B99' },
-        { name: '现场踏勘', count: 0, color: '#3A7D44' },
-        { name: '进场勘探', count: 0, color: '#D97706' },
-        { name: '报告审核', count: 0, color: '#7C3AED' },
-        { name: '结款归档', count: 0, color: '#10B981' }
-      ]
-      state.list.forEach(p => {
-        const phase = (p.processPhase || 1) - 1
-        if (phase >= 0 && phase < phases.length) {
-          phases[phase].count++
+      let phases
+      try {
+        const dictStore = useDictionaryStore()
+        phases = dictStore.projectPhases
+      } catch {
+        phases = []
+      }
+      return phases.map(phase => {
+        const phaseProjects = state.list.filter(p => (p.processPhase || 1) === phase.id)
+        let subs = []
+        try {
+          const dictStore = useDictionaryStore()
+          subs = dictStore.getSubStatuses(phase.id)
+        } catch {}
+        return {
+          id: phase.id,
+          name: phase.name,
+          color: phase.color || '#9ca3af',
+          count: phaseProjects.length,
+          subs: subs.map(sub => ({
+            id: sub.id,
+            name: sub.name,
+            count: phaseProjects.filter(p => deriveSubStatus(p) === sub.id).length
+          }))
         }
       })
-      return phases
+    },
+
+    /** 进行中项目（非最大阶段） */
+    activeProjects: (state) => {
+      let maxPhase = 5
+      try {
+        const dictStore = useDictionaryStore()
+        if (dictStore.projectPhases.length) {
+          maxPhase = Math.max(...dictStore.projectPhases.map(p => p.id))
+        }
+      } catch {}
+      return state.list.filter(p => (p.processPhase || 1) < maxPhase)
+    },
+
+    /** 已完成项目（最大阶段） */
+    completedProjects: (state) => {
+      let maxPhase = 5
+      try {
+        const dictStore = useDictionaryStore()
+        if (dictStore.projectPhases.length) {
+          maxPhase = Math.max(...dictStore.projectPhases.map(p => p.id))
+        }
+      } catch {}
+      return state.list.filter(p => p.processPhase === maxPhase)
     },
 
     /** 总项目数 */
@@ -88,15 +150,15 @@ export const useProjectStore = defineStore('project', {
     /** 总面积 */
     totalArea: (state) => state.list.reduce((sum, p) => sum + (p.area || 0), 0),
 
-    /** 总合同金额 */
+    /** 总合同金额（businessProgress 已预解析，无需 JSON.parse） */
     totalAmount: (state) => state.list.reduce((sum, p) => {
-      const bp = typeof p.businessProgress === 'string' ? JSON.parse(p.businessProgress || '{}') : (p.businessProgress || {})
+      const bp = p.businessProgress || {}
       return sum + (bp.totalAmount || 0)
     }, 0),
 
     /** 已收款金额 */
     receivedAmount: (state) => state.list.reduce((sum, p) => {
-      const bp = typeof p.businessProgress === 'string' ? JSON.parse(p.businessProgress || '{}') : (p.businessProgress || {})
+      const bp = p.businessProgress || {}
       return sum + (bp.receivedAmount || 0)
     }, 0),
 
@@ -128,22 +190,32 @@ export const useProjectStore = defineStore('project', {
   },
 
   actions: {
-    /** 获取项目列表（带 stale-while-revalidate 缓存策略） */
+    /**
+     * 获取项目列表（SWR 缓存策略）
+     *
+     * 【三级判断逻辑】
+     * 1. 数据新鲜（<15分钟）→ 直接返回缓存，不发请求
+     * 2. 数据陈旧但可接受（15-20分钟）→ 先返回缓存，后台静默刷新
+     * 3. 数据过期（>20分钟）或强制刷新 → 显示 loading，拉新数据
+     *
+     * @param {Object} params - 查询参数（keyword, type, status 等）
+     * @param {Object} options - forceRefresh: 强制刷新, useStale: 是否使用过期缓存
+     */
     async fetchList(params = {}, options = {}) {
       const { forceRefresh = false, useStale = true } = options
 
-      // 如果数据新鲜且无强制刷新，使用缓存
+      // Level 1: 数据还很新鲜 → 直接用缓存
       if (this.isDataFresh && this.list.length > 0 && !this.needsRefresh && Object.keys(params).length === 0 && !forceRefresh) {
         return { data: { records: this.list, total: this.total } }
       }
 
-      // 如果数据过期但在宽限期内，先返回过期数据，同时后台刷新
+      // Level 2: 数据有点旧但还能用 → 缓存先顶上，后台偷偷刷新
       if (this.shouldBackgroundRevalidate && this.list.length > 0 && !this.needsRefresh && Object.keys(params).length === 0 && useStale) {
-        // 立即返回缓存数据，后台刷新
-        this.refreshListInBackground(params)
+        this.refreshListInBackground(params)  // 后台刷新，不等结果
         return { data: { records: this.list, total: this.total } }
       }
 
+      // Level 3: 过期或首次加载 → 老实等新数据
       this.listLoading = true
       try {
         const mergedParams = {
@@ -155,7 +227,12 @@ export const useProjectStore = defineStore('project', {
         const res = await getProjectList(mergedParams)
         const data = res.data || res
 
-        this.list = data.records || data.list || []
+        this.list = (data.records || data.list || []).map(p => ({
+          ...p,
+          // 预解析 JSON 字段，避免 getter 中重复 JSON.parse
+          businessProgress: typeof p.businessProgress === 'string' ? JSON.parse(p.businessProgress || '{}') : (p.businessProgress || {}),
+          constructionProgress: typeof p.constructionProgress === 'string' ? JSON.parse(p.constructionProgress || '{}') : (p.constructionProgress || {})
+        }))
         this.total = data.total || this.list.length
         this.lastFetchTime = Date.now()
         this.needsRefresh = false
@@ -285,6 +362,36 @@ export const useProjectStore = defineStore('project', {
     setPageSize(size) {
       this.pageSize = size
       this.currentPage = 1
+    },
+
+    /** 启动阶段 */
+    async startPhase(projectId, data) {
+      const res = await startPhase(projectId, data)
+      this.markNeedsRefresh()
+      return res
+    },
+
+    /** 完成阶段 */
+    async completePhase(projectId, data) {
+      const res = await completePhase(projectId, data)
+      this.markNeedsRefresh()
+      return res
+    },
+
+    /** 更新里程碑 */
+    async updateMilestones(projectId, data) {
+      const res = await updateMilestones(projectId, data)
+      this.markNeedsRefresh()
+      return res
+    },
+
+    /** 记录收款 */
+    async recordPayment(projectId, data) {
+      const res = await recordPayment(projectId, data)
+      // 更新本地收款汇总
+      this.paidAmount += (data.amount || 0)
+      this.markNeedsRefresh()
+      return res
     }
   }
 })

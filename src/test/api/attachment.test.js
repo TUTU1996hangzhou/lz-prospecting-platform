@@ -1,12 +1,18 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeAll } from 'vitest'
 
 // API base URL
 const API_BASE = 'http://localhost:3002'
 
+let authToken = null
+
 async function apiRequest(method, path, body = null, options = {}) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`
+  }
   const config = {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     ...options
   }
   if (body) {
@@ -33,8 +39,15 @@ describe('Attachment API Tests', () => {
 
   let projectId = null
 
-  // Create a project first for attachment tests
+  // Login and create a project first for attachment tests
   beforeAll(async () => {
+    const loginResult = await apiRequest('POST', '/api/auth/login', {
+      username: 'admin',
+      password: 'admin123'
+    })
+    if (loginResult.code === 200) {
+      authToken = loginResult.data.token
+    }
     const result = await apiRequest('POST', '/api/projects', testProject)
     if (result.code === 200 && result.data.projectId) {
       projectId = result.data.projectId

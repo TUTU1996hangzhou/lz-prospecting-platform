@@ -3,18 +3,32 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // API base URL for testing
 const API_BASE = 'http://localhost:3002'
 
-// Helper to make requests
+let authToken = null
+
+// Helper to make requests (auto-attaches auth token if available)
 async function apiRequest(method, path, body = null) {
-  const options = {
-    method,
-    headers: { 'Content-Type': 'application/json' }
+  const headers = { 'Content-Type': 'application/json' }
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`
   }
+  const options = { method, headers }
   if (body) {
     options.body = JSON.stringify(body)
   }
   const res = await fetch(`${API_BASE}${path}`, options)
   return res.json()
 }
+
+// Login before running tests
+beforeAll(async () => {
+  const result = await apiRequest('POST', '/api/auth/login', {
+    username: 'admin',
+    password: 'admin123'
+  })
+  if (result.code === 200) {
+    authToken = result.data.accessToken || result.data.token
+  }
+})
 
 // Mock project data for testing
 const testProject = {

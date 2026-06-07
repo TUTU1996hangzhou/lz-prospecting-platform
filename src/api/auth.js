@@ -1,53 +1,34 @@
+/**
+ * 认证 API 模块 — 登录/登出/获取当前用户/刷新Token
+ * 通过 withMock() 在真实JWT和后端Mock之间切换
+ */
 import request from './request'
-import { USE_MOCK } from './index'
+import { withMock } from './index'
 import mockService from './mockService'
 
 // 登录
-export function login(username, password) {
-  if (USE_MOCK) {
-    return mockService.mockLogin(username, password)
-  }
-  return request({
-    url: '/api/auth/login',
-    method: 'post',
-    data: { username, password }
-  })
-}
+export const login = withMock(
+  (username, password) => request({ url: '/api/auth/login', method: 'post', data: { username, password } }),
+  mockService.mockLogin
+)
 
 // 退出登录
-export function logout() {
-  if (USE_MOCK) {
-    return mockService.mockLogout()
-  }
-  return request({
-    url: '/api/auth/logout',
-    method: 'post'
-  })
-}
+export const logout = withMock(
+  () => request({ url: '/api/auth/logout', method: 'post' }),
+  mockService.mockLogout
+)
 
 // 获取当前用户
-export function getCurrentUser() {
-  if (USE_MOCK) {
-    return mockService.mockGetCurrentUser()
-  }
-  return request({
-    url: '/api/auth/current',
-    method: 'get'
-  })
-}
+export const getCurrentUser = withMock(
+  () => request({ url: '/api/auth/current', method: 'get' }),
+  mockService.mockGetCurrentUser
+)
 
-// 刷新 access token
+// 刷新 access token（无Mock，直接调用真实API）
 export function refreshToken(refreshToken) {
   return request({
     url: '/api/auth/refresh',
     method: 'post',
     data: { refreshToken }
   })
-}
-
-export default {
-  login,
-  logout,
-  getCurrentUser,
-  refreshToken
 }

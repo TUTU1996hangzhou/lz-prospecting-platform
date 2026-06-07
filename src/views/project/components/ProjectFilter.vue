@@ -1,3 +1,4 @@
+<!-- 项目筛选组件 — 两行筛选条件 + 高级搜索 + 浙江省区县级联选择 -->
 <script setup>
 import { computed } from 'vue'
 
@@ -46,8 +47,7 @@ const handleExport = () => {
 }
 
 const handleUnitSearch = (query) => {
-  // 单位远程搜索逻辑
-  console.log('搜索单位:', query)
+  // 单位远程搜索逻辑（预留远程搜索接口）
 }
 
 // 浙江省全部 11 个地级市行政区划数据
@@ -250,9 +250,9 @@ const zhejiangRegions = [
       <div class="filter-item">
         <span class="filter-label">项目状态：</span>
         <el-radio-group v-model="filterParams.status" class="filter-radio">
-          <el-radio-button label="all">全部</el-radio-button>
-          <el-radio-button label="true">正常</el-radio-button>
-          <el-radio-button label="false">异常</el-radio-button>
+          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="true">正常</el-radio-button>
+          <el-radio-button value="false">异常</el-radio-button>
         </el-radio-group>
       </div>
     </div>
@@ -277,12 +277,13 @@ const zhejiangRegions = [
 
 <style scoped lang="scss">
 .filter-container {
-  background: #fff;
-  border-radius: 12px;
+  background: var(--glass-bg);
+  backdrop-filter: saturate(var(--glass-saturate)) blur(var(--glass-blur));
+  border-radius: 16px;
   padding: 20px;
   margin-bottom: 16px;
-  border: 1px solid #E5E7EB;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-glass), var(--glass-inner-glow);
 }
 
 .filter-row {
@@ -304,7 +305,7 @@ const zhejiangRegions = [
   .filter-label {
     flex-shrink: 0;
     width: 80px;
-    color: #6B7280;
+    color: hsl(var(--muted-foreground));
     font-size: 13px;
     font-weight: 500;
   }
@@ -312,30 +313,113 @@ const zhejiangRegions = [
   .filter-input {
     flex: 1;
     min-width: 160px;
+
+    :deep(.el-input__wrapper) {
+      background: hsl(0 0% 100% / 0.45);
+      backdrop-filter: blur(8px);
+      border: 1px solid hsl(0 0% 100% / 0.50);
+      border-radius: 10px;
+      box-shadow: none;
+      transition: all 0.25s ease;
+
+      &:hover {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.30);
+      }
+
+      &.is-focus {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.50);
+        box-shadow: 0 0 0 3px hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+      }
+    }
   }
 
   .filter-select {
     flex: 1;
     min-width: 160px;
+
+    :deep(.el-input__wrapper) {
+      background: hsl(0 0% 100% / 0.45);
+      backdrop-filter: blur(8px);
+      border: 1px solid hsl(0 0% 100% / 0.50);
+      border-radius: 10px;
+      box-shadow: none;
+      transition: all 0.25s ease;
+
+      &:hover {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.30);
+      }
+
+      &.is-focus {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.50);
+        box-shadow: 0 0 0 3px hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+      }
+    }
   }
 
   .filter-date {
     width: calc(50% - 20px);
+
+    :deep(.el-input__wrapper) {
+      background: hsl(0 0% 100% / 0.45);
+      backdrop-filter: blur(8px);
+      border: 1px solid hsl(0 0% 100% / 0.50);
+      border-radius: 10px;
+      box-shadow: none;
+      transition: all 0.25s ease;
+
+      &:hover {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.30);
+      }
+
+      &.is-focus {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.50);
+        box-shadow: 0 0 0 3px hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+      }
+    }
   }
 
   .date-separator {
     padding: 0 8px;
-    color: #9CA3AF;
+    color: hsl(var(--muted-foreground));
   }
 
   .filter-cascader {
     flex: 1;
     min-width: 160px;
+
+    :deep(.el-input__wrapper) {
+      background: hsl(0 0% 100% / 0.45);
+      backdrop-filter: blur(8px);
+      border: 1px solid hsl(0 0% 100% / 0.50);
+      border-radius: 10px;
+      box-shadow: none;
+      transition: all 0.25s ease;
+
+      &:hover {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.30);
+      }
+
+      &.is-focus {
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.50);
+        box-shadow: 0 0 0 3px hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+      }
+    }
   }
 
   .filter-radio {
     :deep(.el-radio-button__inner) {
       border-radius: 8px;
+      background: hsl(0 0% 100% / 0.45);
+      backdrop-filter: blur(8px);
+      border: 1px solid hsl(0 0% 100% / 0.50);
+      transition: all 0.25s ease;
+    }
+
+    :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) {
+      background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.15);
+      border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.40);
+      color: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
+      box-shadow: 0 0 0 2px hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.12);
     }
   }
 }
@@ -346,6 +430,56 @@ const zhejiangRegions = [
   gap: 10px;
   margin-top: 16px;
   padding-top: 16px;
-  border-top: 1px solid #E5E7EB;
+  border-top: 1px solid hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+
+  .el-button {
+    border-radius: 10px;
+    padding: 8px 20px;
+  }
+}
+
+// 暗色模式
+:global(html.dark) {
+  .filter-container {
+    background: var(--glass-bg);
+    border-color: var(--glass-border);
+  }
+
+  .filter-item {
+    .filter-input,
+    .filter-select,
+    .filter-date,
+    .filter-cascader {
+      :deep(.el-input__wrapper) {
+        background: hsl(230 25% 14% / 0.50);
+        border-color: hsl(0 0% 100% / 0.08);
+
+        &:hover {
+          border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.35);
+        }
+
+        &.is-focus {
+          border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.50);
+          box-shadow: 0 0 0 3px hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.15);
+        }
+      }
+    }
+
+    .filter-radio {
+      :deep(.el-radio-button__inner) {
+        background: hsl(230 25% 14% / 0.50);
+        border-color: hsl(0 0% 100% / 0.08);
+      }
+
+      :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) {
+        background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.20);
+        border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.45);
+      }
+    }
+  }
+
+  .filter-actions {
+    border-top-color: hsl(var(--border));
+  }
 }
 </style>

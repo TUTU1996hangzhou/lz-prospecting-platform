@@ -1,116 +1,64 @@
+/**
+ * 附件 API 模块 — 上传/下载/删除/验证/归档打包
+ * 支持图片压缩、MD5校验、批量下载、一键归档
+ */
 import request from './request'
-import { USE_MOCK } from './index'
+import { withMock } from './index'
 import mockService from './mockService'
 
 // 获取附件列表
-export function getAttachmentList(projectId, params) {
-  if (USE_MOCK) {
-    return mockService.mockGetAttachmentList(projectId, params)
-  }
-  return request({
-    url: `/api/projects/${projectId}/attachments`,
-    method: 'get',
-    params
-  })
-}
+export const getAttachmentList = withMock(
+  (projectId, params) => request({ url: `/api/projects/${projectId}/attachments`, method: 'get', params }),
+  mockService.mockGetAttachmentList
+)
 
 // 上传附件
-export function uploadAttachment(projectId, data, onUploadProgress) {
-  if (USE_MOCK) {
-    return mockService.mockUploadAttachment(projectId, data)
-  }
-  return request({
-    url: `/api/projects/${projectId}/attachments`,
-    method: 'post',
-    data,
-    headers: {
-      'Content-Type': 'multipart/form-data'
-    },
-    onUploadProgress
-  })
-}
+export const uploadAttachment = withMock(
+  (projectId, data, onUploadProgress) => request({
+    url: `/api/projects/${projectId}/attachments`, method: 'post', data,
+    headers: { 'Content-Type': 'multipart/form-data' }, onUploadProgress
+  }),
+  mockService.mockUploadAttachment
+)
 
 // 删除附件
-export function deleteAttachment(fileId) {
-  if (USE_MOCK) {
-    return mockService.mockDeleteAttachment(fileId)
-  }
-  return request({
-    url: `/api/attachments/${fileId}`,
-    method: 'delete'
-  })
-}
+export const deleteAttachment = withMock(
+  (fileId) => request({ url: `/api/attachments/${fileId}`, method: 'delete' }),
+  mockService.mockDeleteAttachment
+)
 
 // 下载附件
-export function downloadAttachment(fileId) {
-  if (USE_MOCK) {
-    return mockService.mockDownloadAttachment(fileId)
-  }
-  return request({
-    url: `/api/attachments/${fileId}/download`,
-    method: 'get',
-    responseType: 'blob'
-  })
-}
+export const downloadAttachment = withMock(
+  (fileId) => request({ url: `/api/attachments/${fileId}/download`, method: 'get', responseType: 'blob' }),
+  mockService.mockDownloadAttachment
+)
 
 // 批量下载附件
-export function batchDownloadAttachments(projectId, data) {
-  if (USE_MOCK) {
-    return mockService.mockBatchDownloadAttachments(projectId, data)
-  }
-  return request({
-    url: `/api/projects/${projectId}/attachments/batch-download`,
-    method: 'post',
-    data,
-    responseType: 'blob'
-  })
-}
+export const batchDownloadAttachments = withMock(
+  (projectId, data) => request({ url: `/api/projects/${projectId}/attachments/batch-download`, method: 'post', data, responseType: 'blob' }),
+  mockService.mockBatchDownloadAttachments
+)
 
 // 导出附件清单
-export function exportAttachmentList(projectId, params) {
-  if (USE_MOCK) {
-    return mockService.mockExportAttachmentList(projectId, params)
-  }
-  return request({
-    url: `/api/projects/${projectId}/attachments/export`,
-    method: 'get',
-    params,
-    responseType: 'blob'
-  })
-}
+export const exportAttachmentList = withMock(
+  (projectId, params) => request({ url: `/api/projects/${projectId}/attachments/export`, method: 'get', params, responseType: 'blob' }),
+  mockService.mockExportAttachmentList
+)
 
 // 一键归档打包下载
-export function archiveAttachments(projectId, params) {
-  if (USE_MOCK) {
-    return mockService.mockArchiveAttachments(projectId, params)
-  }
-  return request({
-    url: `/api/projects/${projectId}/attachments/archive`,
-    method: 'get',
-    params,
-    responseType: 'blob'
-  })
-}
+export const archiveAttachments = withMock(
+  (projectId, params) => request({ url: `/api/projects/${projectId}/attachments/archive`, method: 'get', params, responseType: 'blob' }),
+  mockService.mockArchiveAttachments
+)
 
-// 验证附件完整性 (获取服务器MD5信息)
-export function verifyAttachment(fileId) {
-  if (USE_MOCK) {
-    return Promise.resolve({ code: 200, data: { match: true } })
-  }
-  return request({
-    url: `/api/attachments/${fileId}/verify`,
-    method: 'get'
-  })
-}
+// 验证附件完整性（服务端校验）
+export const verifyAttachment = withMock(
+  (fileId) => request({ url: `/api/attachments/${fileId}/verify`, method: 'get' }),
+  () => Promise.resolve({ code: 200, data: { match: true } })
+)
 
-// 验证附件完整性 (客户端传入MD5进行比对)
-export function verifyAttachmentWithClient(fileId, clientMD5, clientSize) {
-  if (USE_MOCK) {
-    return Promise.resolve({ code: 200, data: { match: true } })
-  }
-  return request({
-    url: `/api/attachments/${fileId}/verify`,
-    method: 'post',
-    data: { clientMD5, clientSize }
-  })
-}
+// 验证附件完整性（客户端传入MD5）
+export const verifyAttachmentWithClient = withMock(
+  (fileId, clientMD5, clientSize) => request({ url: `/api/attachments/${fileId}/verify`, method: 'post', data: { clientMD5, clientSize } }),
+  () => Promise.resolve({ code: 200, data: { match: true } })
+)

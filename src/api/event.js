@@ -1,48 +1,28 @@
+/** 事件 API 模块 — 项目大事记CRUD */
 import request from './request'
-import { USE_MOCK } from './index'
+import { withMock } from './index'
 import mockService from './mockService'
 
 // 获取事件列表
-export function getEventList(projectId) {
-  if (USE_MOCK) {
-    return mockService.mockGetEventList(projectId)
-  }
-  return request({
-    url: `/api/projects/${projectId}/events`,
-    method: 'get'
-  })
-}
+export const getEventList = withMock(
+  (projectId) => request({ url: `/api/projects/${projectId}/events`, method: 'get' }),
+  mockService.mockGetEventList
+)
 
 // 添加事件
-export function addEvent(projectId, data) {
-  if (USE_MOCK) {
-    return mockService.mockAddEvent(projectId, data)
-  }
-  return request({
-    url: `/api/projects/${projectId}/events`,
-    method: 'post',
-    data
-  })
-}
+export const addEvent = withMock(
+  (projectId, data) => request({ url: `/api/projects/${projectId}/events`, method: 'post', data }),
+  mockService.mockAddEvent
+)
 
 // 删除事件
-export function deleteEvent(eventId) {
-  if (USE_MOCK) {
-    return mockService.mockDeleteEvent(eventId)
-  }
-  return request({
-    url: `/api/events/${eventId}`,
-    method: 'delete'
-  })
-}
+export const deleteEvent = withMock(
+  (eventId) => request({ url: `/api/events/${eventId}`, method: 'delete' }),
+  mockService.mockDeleteEvent
+)
 
 // 获取事件类型
-export function getEventTypes() {
-  if (USE_MOCK) {
-    return mockService.mockGetEventTypes()
-  }
-  return request({
-    url: '/api/events/types',
-    method: 'get'
-  })
-}
+export const getEventTypes = withMock(
+  () => request({ url: '/api/events/types', method: 'get' }),
+  mockService.mockGetEventTypes
+)

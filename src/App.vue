@@ -1,14 +1,35 @@
+<!--
+  考古勘探平台 — 根布局组件
+
+  【三种布局模式】
+  1. Login 模式：全屏登录页，不显示导航/侧边栏
+  2. Cockpit 模式：全屏驾驶舱大屏（z-index 9999覆盖一切）
+  3. 默认模式：顶部导航 + 侧边栏 + 内容区，Aurora渐变背景 + 毛玻璃效果
+
+  【侧边栏菜单结构】
+  工作台 ─── 决策看板
+  项目管理 ─ 项目列表 / 项目地图 / 归档项目
+  项目跟踪 ─ 进度跟踪 / 时间线 / 统计报表
+  系统设置 ─ 通讯录 / 系统设置（+ 回收站仅管理员可见）
+
+  【响应式适配】
+  手机(<768px)：侧边栏变为底部抽屉，表格变为卡片
+  平板(768-1024px)：侧边栏自动折叠
+  桌面(>1200px)：完整侧边栏
+-->
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from './stores/auth'
+import { useDictionaryStore } from './stores/dictionary'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 
 const isFullscreen = computed(() => route.name === 'Cockpit')
+const isLoginPage = computed(() => route.name === 'Login')
 const isMapPage = computed(() => route.name === 'ProjectMap')
 
 // ========== 响应式断点 ==========
@@ -23,7 +44,6 @@ const checkViewport = () => {
   isTablet.value = width >= 768 && width < 1024
   isCollapse.value = width < 1200
 
-  // 在小屏幕上自动隐藏侧边栏
   if (width >= 768 && width < 1200) {
     isCollapse.value = true
   }
@@ -35,12 +55,18 @@ const toggleMobileDrawer = () => {
 
 const handleMobileMenuSelect = (index) => {
   router.push({ name: index })
-  showMobileDrawer.value = false // 移动端点击菜单后关闭抽屉
+  showMobileDrawer.value = false
 }
 
-// 根据用户角色获取菜单
 const menuList = computed(() => {
   const menus = [
+    {
+      title: '工作台',
+      icon: 'Odometer',
+      children: [
+        { path: '/dashboard', name: 'Dashboard', title: '决策看板', icon: 'DataAnalysis' }
+      ]
+    },
     {
       title: '项目管理',
       icon: 'Folder',
@@ -53,10 +79,9 @@ const menuList = computed(() => {
       title: '项目跟踪',
       icon: 'DataLine',
       children: [
-        { path: '/project-process', name: 'ProjectProcess', title: '流程总览', icon: 'Guide' },
-        { path: '/progress', name: 'Progress', title: '进度管理', icon: 'TrendCharts' },
-        { path: '/gantt', name: 'Gantt', title: '项目甘特图', icon: 'Calendar' },
-        { path: '/statistics', name: 'Statistics', title: '统计分析', icon: 'DataAnalysis' },
+        { path: '/progress-tracking', name: 'ProgressTracking', title: '进度跟踪', icon: 'DataLine' },
+        { path: '/timeline', name: 'Timeline', title: '时间线', icon: 'Timer' },
+        { path: '/reports', name: 'Reports', title: '统计报表', icon: 'TrendCharts' },
         { path: '/project-map', name: 'ProjectMap', title: '项目地图', icon: 'MapLocation' }
       ]
     },
@@ -64,18 +89,18 @@ const menuList = computed(() => {
       title: '系统设置',
       icon: 'Setting',
       children: [
-        { path: '/address-book', name: 'AddressBook', title: '通讯录', icon: 'User' }
+        { path: '/address-book', name: 'AddressBook', title: '通讯录', icon: 'User' },
+        { path: '/settings', name: 'Settings', title: '系统设置', icon: 'Tools' }
       ]
     }
   ]
 
-  // 只有系统管理员能看到用户管理
   if (authStore.isAdmin) {
-    menus[2].children.push({
-      path: '/user-management',
-      name: 'UserManagement',
-      title: '用户管理',
-      icon: 'Tools'
+    menus[3].children.push({
+      path: '/recycle-bin',
+      name: 'RecycleBin',
+      title: '回收站',
+      icon: 'Delete'
     })
   }
 
@@ -84,7 +109,6 @@ const menuList = computed(() => {
 
 const activeMenu = computed(() => route.name)
 
-// 初始化：恢复用户信息 并监听路由变化
 onMounted(() => {
   authStore.restoreFromStorage()
   if (!authStore.isLoggedIn) {
@@ -92,12 +116,13 @@ onMounted(() => {
   }
   checkViewport()
   window.addEventListener('resize', checkViewport)
+  // 预加载字典数据（字典驱动阶段体系）
+  const dictStore = useDictionaryStore()
+  dictStore.loadAll().catch(e => console.warn('字典预加载失败:', e))
 })
 
-// 监听路由变化，刷新页面标题 + 滚动到顶部
 watch(() => route.path, () => {
-  authStore.restoreFromStorage()
-  // 切换页面时滚动到顶部
+  // 路由切换时滚动到顶部
   document.querySelector('.content')?.scrollTo({ top: 0, behavior: 'smooth' })
 })
 
@@ -107,21 +132,18 @@ const handleMenuSelect = (index) => {
 
 const handleLogout = async () => {
   await authStore.logout()
-  ElMessage.success('已退出登录')
-  router.push({ name: 'Login' })
+  // 用 location.replace 强制全页重载，确保所有状态彻底清除
+  window.location.replace('/login')
 }
 
-// 跳转到外部地块列表
 const goToLandBlockList = () => {
   window.open('https://land-pc.changtech.cn/pages/land-block/index.html#/land-block-list?t=1757492210803', '_blank')
 }
 
-// 跳转到驾驶舱
 const goToCockpit = () => {
   router.push({ name: 'Cockpit' })
 }
 
-// 发送邮件 - 打开网易邮箱网页版
 const sendEmail = () => {
   window.open('https://www.yeah.net/', '_blank')
 }
@@ -129,10 +151,12 @@ const sendEmail = () => {
 
 <template>
   <div class="app-container">
-    <!-- 顶部导航栏 -->
-    <div class="header" v-if="!isFullscreen">
+    <!-- Aurora 渐变背景层 -->
+    <div class="aurora-bg" v-if="!isFullscreen && !isLoginPage"></div>
+
+    <!-- 顶部导航栏 — 毛玻璃（登录页隐藏） -->
+    <div class="header" v-if="!isFullscreen && !isLoginPage">
       <div class="header-left">
-        <!-- 移动端汉堡菜单按钮 -->
         <el-button
           v-if="isMobile"
           class="hamburger-btn"
@@ -147,27 +171,29 @@ const sendEmail = () => {
         </div>
       </div>
       <div class="header-right">
-        <el-button @click="goToCockpit">
+        <el-button @click="goToCockpit" class="header-action-btn">
           <el-icon><DataAnalysis /></el-icon>
           <span class="desktop-only">驾驶舱</span>
         </el-button>
-        <el-button @click="goToLandBlockList" class="hide-on-mobile">
+        <el-button @click="goToLandBlockList" class="hide-on-mobile header-action-btn">
           <el-icon><Link /></el-icon>
           <span class="desktop-only">考古项目管理平台</span>
         </el-button>
-        <el-button @click="sendEmail" class="hide-on-mobile">
+        <el-button @click="sendEmail" class="hide-on-mobile header-action-btn">
           <el-icon><Message /></el-icon>
           <span class="desktop-only">单位邮箱</span>
         </el-button>
-        <el-dropdown @command="handleLogout">
+        <el-dropdown>
           <span class="user-info">
-            <el-icon><User /></el-icon>
+            <div class="user-avatar">
+              <el-icon :size="16"><User /></el-icon>
+            </div>
             <span class="user-name">{{ authStore.userInfo?.name || '用户' }}</span>
             <el-icon class="arrow"><ArrowDown /></el-icon>
           </span>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="logout">
+              <el-dropdown-item @click="handleLogout">
                 <el-icon><SwitchButton /></el-icon>
                 退出登录
               </el-dropdown-item>
@@ -177,8 +203,8 @@ const sendEmail = () => {
       </div>
     </div>
 
-    <!-- 主体内容 -->
-    <div class="main-container" v-if="!isFullscreen">
+    <!-- 主体内容（登录页隐藏，用独立布局） -->
+    <div class="main-container" v-if="!isFullscreen && !isLoginPage">
       <!-- 移动端抽屉式导航 -->
       <el-drawer
         v-model="showMobileDrawer"
@@ -220,7 +246,7 @@ const sendEmail = () => {
         </el-menu>
       </el-drawer>
 
-      <!-- 桌面端左侧导航 -->
+      <!-- 桌面端左侧导航 — 毛玻璃 -->
       <div class="sidebar" :class="{ 'is-collapse': isCollapse }" v-show="!isMobile">
         <el-menu
           :default-active="activeMenu"
@@ -268,38 +294,61 @@ const sendEmail = () => {
         </transition>
       </router-view>
     </div>
+
+    <!-- 登录页独立布局（无Header/Sidebar） -->
+    <div v-if="isLoginPage" class="login-standalone">
+      <router-view v-slot="{ Component }">
+        <transition name="page-fade" mode="out-in">
+          <component :is="Component" />
+        </transition>
+      </router-view>
+    </div>
   </div>
 </template>
 
 <style scoped lang="scss">
-// ========== 响应式断点变量 ==========
 $breakpoint-mobile: 768px;
 $breakpoint-tablet: 1024px;
 $breakpoint-desktop: 1200px;
+
+// ========== Aurora 渐变背景 ==========
+.aurora-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background: var(--bg-mesh);
+  pointer-events: none;
+}
 
 .app-container {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: #F8FAFC;
+  position: relative;
+  z-index: 1;
 }
 
-// 顶部导航
+// ========== 顶部导航 — 毛玻璃 ==========
 .header {
-  height: 56px;
-  background: #FFFFFF;
+  height: 58px;
+  background: hsl(0 0% 100% / 0.45);
+  backdrop-filter: saturate(180%) blur(28px);
+  -webkit-backdrop-filter: saturate(180%) blur(28px);
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 24px;
   flex-shrink: 0;
-  border-bottom: 1px solid #E5E7EB;
+  border-bottom: 1px solid hsl(0 0% 100% / 0.50);
+  box-shadow:
+    0 1px 8px hsl(0 0% 0% / 0.04),
+    inset 0 -1px 0 0 hsl(0 0% 100% / 0.15);
   position: relative;
   z-index: 10;
 
-  // 移动端响应式
   @media (max-width: $breakpoint-mobile - 1) {
     padding: 0 12px;
+    height: 52px;
   }
 
   &-left {
@@ -310,83 +359,76 @@ $breakpoint-desktop: 1200px;
   &-right {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
 
-    .el-button {
-      background: transparent;
-      border: none;
-      color: #4B5563;
+    .header-action-btn {
+      background: hsl(0 0% 100% / 0.35) !important;
+      border: 1px solid hsl(0 0% 100% / 0.40) !important;
+      color: hsl(220 9% 46%) !important;
       font-size: 13px;
-      font-weight: 500;
-      border-radius: 8px;
-      padding: 6px 12px;
-      transition: all 0.2s ease;
+      font-weight: 600;
+      border-radius: 14px !important;
+      padding: 6px 14px;
+      transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
 
       &:hover {
-        background: #F1F5F9;
-        color: #111827;
+        background: hsl(0 0% 100% / 0.60) !important;
+        border-color: hsl(0 0% 100% / 0.65) !important;
+        color: hsl(224 71% 4%) !important;
+        box-shadow: 0 2px 8px hsl(0 0% 0% / 0.06);
+        transform: translateY(-1px);
       }
 
-      // 移动端触摸优化 - 最小44px触摸目标
       @media (max-width: $breakpoint-mobile - 1) {
         padding: 10px 12px;
         min-width: 44px;
         min-height: 44px;
       }
 
-      .el-icon {
-        margin-right: 4px;
-      }
+      .el-icon { margin-right: 4px; }
 
       .desktop-only {
-        @media (max-width: $breakpoint-mobile - 1) {
-          display: none;
-        }
+        @media (max-width: $breakpoint-mobile - 1) { display: none; }
       }
     }
   }
 }
 
-// 移动端完全隐藏
 .hide-on-mobile {
-  @media (max-width: $breakpoint-mobile - 1) {
-    display: none !important;
-  }
+  @media (max-width: $breakpoint-mobile - 1) { display: none !important; }
 }
 
+// ========== Logo ==========
 .logo {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 
   &-text {
-    font-size: 16px;
-    font-weight: 600;
-    color: #111827;
-    letter-spacing: -0.01em;
+    font-size: 17px;
+    font-weight: 800;
+    color: hsl(224 71% 4%);
+    letter-spacing: -0.03em;
 
-    @media (max-width: $breakpoint-mobile - 1) {
-      font-size: 14px;
-    }
+    @media (max-width: $breakpoint-mobile - 1) { font-size: 14px; }
   }
 
   .divider {
-    color: #D1D5DB;
-    font-weight: 300;
+    color: hsl(220 13% 82%);
+    font-weight: 200;
+    font-size: 16px;
   }
 
   .platform-name {
-    font-size: 14px;
-    color: #6B7280;
+    font-size: 13px;
+    color: hsl(220 9% 55%);
     font-weight: 500;
+    letter-spacing: 0.01em;
 
-    @media (max-width: $breakpoint-mobile - 1) {
-      display: none;
-    }
+    @media (max-width: $breakpoint-mobile - 1) { display: none; }
   }
 }
 
-// 移动端汉堡菜单按钮
 .hamburger-btn {
   background: transparent !important;
   border: none !important;
@@ -397,169 +439,173 @@ $breakpoint-desktop: 1200px;
   display: flex;
   align-items: center;
   justify-content: center;
+  border-radius: 12px !important;
 
-  .el-icon {
-    font-size: 20px;
-    color: #4B5563;
-  }
-
-  &:hover {
-    background: #F1F5F9 !important;
-  }
+  .el-icon { font-size: 20px; color: hsl(220 9% 46%); }
+  &:hover { background: hsl(0 0% 100% / 0.4) !important; }
 }
 
+// ========== 用户信息 ==========
 .user-info {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   cursor: pointer;
-  padding: 6px 12px;
-  border-radius: 8px;
-  transition: background 0.2s;
-  margin-left: 8px;
+  padding: 5px 12px 5px 5px;
+  border-radius: 14px;
+  transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+  margin-left: 6px;
 
-  // 移动端触摸优化
   @media (max-width: $breakpoint-mobile - 1) {
-    padding: 10px;
+    padding: 8px;
     min-height: 44px;
   }
 
   &:hover {
-    background: #F1F5F9;
+    background: hsl(0 0% 100% / 0.50);
+    box-shadow: 0 2px 8px hsl(0 0% 0% / 0.04);
   }
 
-  .el-icon {
-    color: #9CA3AF;
+  .user-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+    color: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .user-name {
     font-size: 14px;
-    color: #111827;
-    font-weight: 500;
+    color: hsl(224 71% 4%);
+    font-weight: 700;
 
-    @media (max-width: $breakpoint-mobile - 1) {
-      display: none;
-    }
+    @media (max-width: $breakpoint-mobile - 1) { display: none; }
   }
 
   .arrow {
     font-size: 12px;
-    color: #9CA3AF;
+    color: hsl(220 9% 55%);
   }
 }
 
-// 主体容器
+// ========== 主容器 ==========
 .main-container {
   flex: 1;
   display: flex;
   overflow: hidden;
+  position: relative;
+  z-index: 1;
 }
 
-// 侧边栏
+// ========== 侧边栏 — 毛玻璃 ==========
 .sidebar {
-  width: 200px;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
-  border-right: 1px solid #E5E7EB;
+  width: 210px;
+  background: hsl(0 0% 100% / 0.38);
+  backdrop-filter: saturate(180%) blur(28px);
+  -webkit-backdrop-filter: saturate(180%) blur(28px);
+  border-right: 1px solid hsl(0 0% 100% / 0.40);
   flex-shrink: 0;
   overflow-y: auto;
-  transition: width 0.15s ease;
+  transition: width 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow:
+    1px 0 12px hsl(0 0% 0% / 0.03),
+    inset -1px 0 0 0 hsl(0 0% 100% / 0.10);
 
-  &.is-collapse {
-    width: 64px;
-  }
+  &.is-collapse { width: 64px; }
 
   &-menu {
     border-right: none;
+    background: transparent;
     height: 100%;
-    padding: 8px;
+    padding: 10px;
 
-    // 分组标题样式
+    // 分组标题
     :deep(.el-sub-menu) {
       margin-bottom: 4px;
 
       .el-sub-menu__title {
-        height: 36px;
-        line-height: 36px;
+        height: 38px;
+        line-height: 38px;
         margin: 2px 0;
-        border-radius: 8px;
-        font-size: 12px;
-        font-weight: 600;
-        color: #9CA3AF;
-        letter-spacing: 0.02em;
-        transition: all 0.2s ease;
+        border-radius: 14px;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: hsl(220 9% 55%);
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
 
         .el-icon {
           font-size: 16px;
           margin-right: 8px;
-          color: #9CA3AF;
+          color: hsl(220 9% 55%);
+          transition: color 0.28s ease;
         }
 
         &:hover {
-          background: #F1F5F9;
-          color: #6B7280;
+          background: hsl(0 0% 100% / 0.40);
+          color: hsl(220 9% 35%);
         }
       }
 
-      // 展开时分组标题高亮
       &.is-opened > .el-sub-menu__title {
-        color: #111827;
+        color: hsl(224 71% 4%);
+        .el-icon { color: hsl(var(--primary-h) var(--primary-s) var(--primary-l)); }
       }
     }
 
+    // 菜单项
     .el-menu-item {
-      height: 38px;
-      line-height: 38px;
-      margin: 2px 0;
-      border-radius: 8px;
+      height: 40px;
+      line-height: 40px;
+      margin: 3px 0;
+      border-radius: 14px;
       font-size: 14px;
-      color: #4B5563;
-      font-weight: 500;
-      transition: all 0.2s ease;
+      color: hsl(220 9% 46%);
+      font-weight: 600;
+      transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
 
       .el-icon {
         font-size: 17px;
         margin-right: 10px;
-        color: #9CA3AF;
+        color: hsl(220 9% 55%);
+        transition: all 0.28s ease;
       }
 
       &.is-active {
-        background: #EFF6FF;
-        color: #2563EB;
-        font-weight: 600;
+        background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+        color: hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) - 5%));
+        font-weight: 700;
+        box-shadow: 0 2px 8px hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.08);
 
         .el-icon {
-          color: #2563EB;
+          color: hsl(var(--primary-h) var(--primary-s) var(--primary-l));
         }
       }
 
       &:not(.is-active):hover {
-        background: #F1F5F9;
-        color: #111827;
+        background: hsl(0 0% 100% / 0.45);
+        color: hsl(224 71% 4%);
+        transform: translateX(2px);
       }
     }
   }
 }
 
-// 主内容区
+// ========== 主内容区 ==========
 .content {
   flex: 1;
   overflow-y: auto;
-  background-color: #F8FAFC;
-  padding: 24px;
+  background: transparent;
+  padding: 28px;
+  position: relative;
 
-  // 移动端响应式
-  @media (max-width: $breakpoint-mobile - 1) {
-    padding: 16px 12px;
-  }
+  @media (max-width: $breakpoint-mobile - 1) { padding: 16px 12px; }
+  @media (min-width: $breakpoint-mobile) and (max-width: $breakpoint-tablet - 1) { padding: 22px 18px; }
 
-  // 平板端响应式
-  @media (min-width: $breakpoint-mobile) and (max-width: $breakpoint-tablet - 1) {
-    padding: 20px 16px;
-  }
-
-  // 全宽页面（如地图）去掉 padding
   &.content--no-padding {
     padding: 0;
     overflow: hidden;
@@ -567,74 +613,79 @@ $breakpoint-desktop: 1200px;
   }
 }
 
-// 驾驶舱全屏模式
+// ========== 驾驶舱全屏 ==========
 .cockpit-fullscreen {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  top: 0; left: 0; right: 0; bottom: 0;
   z-index: 9999;
 }
 
-// ========== 移动端抽屉样式 ==========
+// ========== 登录页独立布局 ==========
+.login-standalone {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  overflow: auto;
+}
+
+// ========== 移动端抽屉 ==========
 .mobile-drawer {
-  // 抽屉头部
+  :deep(.el-drawer) {
+    background: hsl(0 0% 100% / 0.88) !important;
+    backdrop-filter: saturate(180%) blur(28px);
+    -webkit-backdrop-filter: saturate(180%) blur(28px);
+  }
+
   .drawer-header {
     padding: 16px;
-    border-bottom: 1px solid #E5E7EB;
+    border-bottom: 1px solid hsl(220 13% 91% / 0.5);
 
     .logo-text {
       font-size: 16px;
-      font-weight: 600;
-      color: #111827;
+      font-weight: 800;
+      color: hsl(224 71% 4%);
+      letter-spacing: -0.02em;
     }
   }
 
-  // 移动端菜单样式
-  :deep(.el-drawer__body) {
-    padding: 0;
-  }
+  :deep(.el-drawer__body) { padding: 0; }
 }
 
 .mobile-menu {
   border-right: none;
-  padding: 8px;
+  background: transparent;
+  padding: 10px;
 
-  // 触摸优化 - 增大菜单项触摸区域
   .el-menu-item {
     height: 48px !important;
     line-height: 48px !important;
     min-height: 48px !important;
     margin: 4px 0;
-    border-radius: 8px;
+    border-radius: 14px;
     font-size: 15px;
-    color: #4B5563;
-    font-weight: 500;
+    color: hsl(220 9% 46%);
+    font-weight: 600;
+    transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
 
     .el-icon {
       font-size: 18px;
       margin-right: 12px;
-      color: #9CA3AF;
+      color: hsl(220 9% 55%);
     }
 
     &.is-active {
-      background: #EFF6FF;
-      color: #2563EB;
-      font-weight: 600;
-
-      .el-icon {
-        color: #2563EB;
-      }
+      background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+      color: hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) - 5%));
+      font-weight: 700;
+      .el-icon { color: hsl(var(--primary-h) var(--primary-s) var(--primary-l)); }
     }
 
     &:not(.is-active):hover {
-      background: #F1F5F9;
-      color: #111827;
+      background: hsl(0 0% 100% / 0.45);
+      color: hsl(224 71% 4%);
     }
   }
 
-  // 子菜单标题样式
   :deep(.el-sub-menu) {
     margin-bottom: 4px;
 
@@ -643,39 +694,32 @@ $breakpoint-desktop: 1200px;
       line-height: 44px !important;
       min-height: 44px !important;
       margin: 4px 0;
-      border-radius: 8px;
+      border-radius: 14px;
       font-size: 13px;
-      font-weight: 600;
-      color: #9CA3AF;
+      font-weight: 700;
+      color: hsl(220 9% 55%);
 
-      .el-icon {
-        font-size: 17px;
-        margin-right: 10px;
-      }
-
-      &:hover {
-        background: #F1F5F9;
-        color: #6B7280;
-      }
+      .el-icon { font-size: 17px; margin-right: 10px; }
+      &:hover { background: hsl(0 0% 100% / 0.40); color: hsl(220 9% 35%); }
     }
 
-    &.is-opened > .el-sub-menu__title {
-      color: #111827;
-    }
+    &.is-opened > .el-sub-menu__title { color: hsl(224 71% 4%); }
   }
 }
 
-// 页面过渡动画
-.page-fade-enter-active,
+// ========== 页面过渡动画 ==========
+.page-fade-enter-active {
+  transition: opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
 .page-fade-leave-active {
-  transition: opacity 0.2s ease, transform 0.2s ease;
+  transition: opacity 0.18s cubic-bezier(0.4, 0, 0.2, 1), transform 0.18s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .page-fade-enter-from {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(12px) scale(0.98);
 }
 .page-fade-leave-to {
   opacity: 0;
-  transform: translateY(-8px);
+  transform: translateY(-6px) scale(0.99);
 }
 </style>

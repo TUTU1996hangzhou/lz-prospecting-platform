@@ -1,3 +1,4 @@
+<!-- 事件记录弹窗 — 项目大事记CRUD，11种事件类型 -->
 <script setup>
 import { ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -270,16 +271,84 @@ export function getEventTagType(event) {
 <style scoped lang="scss">
 .add-event-form {
   margin-bottom: 20px;
+  padding: 20px 24px;
+  background: hsl(0 0% 100% / 0.45);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  border: 1px solid hsl(0 0% 100% / 0.50);
+  box-shadow: var(--shadow-glass), var(--glass-inner-glow);
+  border-radius: 16px;
+
+  :deep(.el-divider__text) {
+    font-weight: 600;
+    color: hsl(var(--foreground));
+    background: var(--glass-bg);
+    padding: 0 12px;
+  }
+
+  :deep(.el-divider) {
+    border-top-color: hsl(0 0% 100% / 0.40);
+  }
+
+  :deep(.el-form-item__label) {
+    color: hsl(var(--muted-foreground));
+  }
 
   .unit {
     margin-left: 8px;
-    color: #606266;
+    color: hsl(var(--muted-foreground));
   }
 }
 
 .event-list-container {
-  .el-divider {
+  :deep(.el-divider) {
     margin: 20px 0 16px;
+    border-top-color: hsl(0 0% 100% / 0.40);
+  }
+
+  :deep(.el-divider__text) {
+    font-weight: 600;
+    color: hsl(var(--foreground));
+    background: var(--glass-bg);
+    padding: 0 12px;
+  }
+
+  :deep(.el-table) {
+    border-radius: 16px;
+    overflow: hidden;
+  }
+}
+
+/* Dark mode overrides */
+:global(html.dark) {
+  .add-event-form {
+    :deep(.el-divider__text) {
+      background: hsl(230 25% 14%);
+      color: hsl(210 40% 98%);
+    }
+
+    :deep(.el-divider) {
+      border-top-color: hsl(230 20% 22%);
+    }
+
+    :deep(.el-form-item__label) {
+      color: hsl(218 18% 65%);
+    }
+
+    .unit {
+      color: hsl(218 18% 60%);
+    }
+  }
+
+  .event-list-container {
+    :deep(.el-divider) {
+      border-top-color: hsl(230 20% 22%);
+    }
+
+    :deep(.el-divider__text) {
+      background: hsl(230 25% 14%);
+      color: hsl(210 40% 98%);
+    }
   }
 }
 </style>

@@ -1,5 +1,9 @@
+/**
+ * 文件处理工具 — 格式化文件大小 / 类型校验 / MD5计算
+ */
 import { ALLOWED_FILE_TYPES, MAX_FILE_SIZE } from '../constants/project'
 
+/** 格式化文件大小为人类可读格式（B/KB/MB/GB） */
 // 格式化文件大小
 export function formatFileSize(bytes) {
   if (!bytes) return '0 B'

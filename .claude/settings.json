@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(node --experimental-vm-modules -e ' *)",
+      "Bash(curl -s http://localhost:5173/api/project-boundaries)"
+    ]
+  }
+}

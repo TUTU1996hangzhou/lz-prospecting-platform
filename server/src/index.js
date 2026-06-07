@@ -1,3 +1,16 @@
+/**
+ * 考古勘探平台 — 后端服务入口
+ *
+ * 【技术栈】Express 4 + sql.js (SQLite WASM，无需安装数据库软件)
+ * 【端口】3002（生产环境由 IIS 反代 /api 到此端口）
+ * 【认证】JWT（jsonwebtoken）+ bcryptjs 密码哈希
+ * 【数据库】单文件 SQLite：server/src/data.db
+ *
+ * 【路由一览】详见下方各分区注释
+ * ================================================================
+ * 运行方式：cd server && node src/index.js
+ * ================================================================
+ */
 import express from 'express'
 import cors from 'cors'
 import multer from 'multer'
@@ -11,37 +24,100 @@ import crypto from 'crypto'
 import { createWriteStream } from 'fs'
 import archiver from 'archiver'
 import zlib from 'zlib'
+import bcrypt from 'bcryptjs'
+import jwt from 'jsonwebtoken'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
-// 项目10子阶段常量
-const PROJECT_PHASES = [
-  '合同签订', '现场踏勘', '进场勘探', '勘探实施',
-  '室内整理', '报告编写', '报告审核', '报告提交',
-  '项目结款', '项目归档'
-]
+// ===== 字典驱动：从数据库动态读取阶段配置 =====
+function getProjectPhases() {
+  try {
+    const result = db.exec(
+      "SELECT item_label, item_value, sort_order FROM dictionaries WHERE dict_type = '项目阶段' ORDER BY sort_order"
+    )
+    if (!result.length || !result[0].values.length) {
+      // 字典未初始化时的 fallback
+      return [
+        { id: 1, name: '合同签订', sortOrder: 1 },
+        { id: 2, name: '现场踏勘', sortOrder: 2 },
+        { id: 3, name: '进场勘探', sortOrder: 3 },
+        { id: 4, name: '报告审核', sortOrder: 4 },
+        { id: 5, name: '结款归档', sortOrder: 5 }
+      ]
+    }
+    return result[0].values.map(([label, value, sortOrder]) => ({
+      id: parseInt(value),
+      name: label,
+      sortOrder: parseInt(sortOrder)
+    }))
+  } catch {
+    return []
+  }
+}
+
+function getPhaseSubStatus(phaseId) {
+  try {
+    // 防御：确保 phaseId 为有效数字（1-5）
+    const pid = parseInt(phaseId)
+    if (isNaN(pid) || pid < 1 || pid > 5) return []
+    const result = db.exec(
+      'SELECT item_label, item_value, sort_order FROM dictionaries WHERE dict_type = ? ORDER BY sort_order',
+      [`阶段子状态_${pid}`]
+    )
+    if (!result.length) return []
+    return result[0].values.map(([label, value, sortOrder]) => ({
+      id: parseInt(value),
+      name: label,
+      sortOrder: parseInt(sortOrder)
+    }))
+  } catch {
+    return []
+  }
+}
+
+function getPhaseColors() {
+  try {
+    const result = db.exec(
+      "SELECT item_label, item_value FROM dictionaries WHERE dict_type = '阶段颜色' ORDER BY sort_order"
+    )
+    if (!result.length) return { 1: '#2D5B99', 2: '#3A7D44', 3: '#D97706', 4: '#7C3AED', 5: '#059669' }
+    const colorMap = {}
+    result[0].values.forEach(([color, phaseValue]) => {
+      colorMap[parseInt(phaseValue)] = color
+    })
+    return colorMap
+  } catch {
+    return { 1: '#2D5B99', 2: '#3A7D44', 3: '#D97706', 4: '#7C3AED', 5: '#059669' }
+  }
+}
+
+function deriveSubStatusServer(project) {
+  const phase = project.processPhase || 1
+  switch (phase) {
+    case 1: return project.contractSignTime ? 2 : 1
+    case 2: return project.surveyEndTime ? 4 : 3
+    case 3:
+      if (project.projectAcceptanceTime) return 8
+      if (project.projectCompletionTime) return 7
+      if (project.constructionStartTime) return 6
+      return 5
+    case 4: return project.approvalTime ? 10 : 9
+    case 5: return project.archiveTime ? 12 : 11
+    default: return 1
+  }
+}
 
 const app = express()
 const PORT = process.env.PORT || 3002
 
 // 中间件
 app.use(cors())
-app.use(express.json())
+// JSON 请求体限制提升至 50MB（红线上传的 GeoJSON 可能很大）
+app.use(express.json({ limit: '50mb' }))
+app.use(express.urlencoded({ limit: '50mb', extended: true }))
 
-// ============ 1.2 响应压缩（gzip） ============
-// 配置压缩过滤器
-const shouldCompress = (req, res) => {
-  if (req.headers['x-no-compress']) return false
-  const contentType = res.getHeader('Content-Type') || ''
-  return !req.url.includes('/download') &&
-         !req.url.includes('/package') &&
-         !req.url.includes('/batch-download') &&
-         !contentType.includes('zip') &&
-         !contentType.includes('octet-stream')
-}
-
-// 应用 gzip 压缩中间件
+// ============ 响应压缩（gzip） ============
 app.use((req, res, next) => {
   const acceptEncoding = req.headers['accept-encoding'] || ''
   if (acceptEncoding.includes('gzip')) {
@@ -69,6 +145,16 @@ if (!fs.existsSync(uploadDir)) {
 app.use('/uploads', express.static(uploadDir))
 
 // 配置文件上传
+// 允许上传的文件类型
+const ALLOWED_MIME_TYPES = [
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'image/jpeg',
+  'image/jpg'
+]
+const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.jpg', '.jpeg']
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, uploadDir)
@@ -78,7 +164,18 @@ const storage = multer.diskStorage({
     cb(null, uniqueName)
   }
 })
-const upload = multer({ storage })
+const upload = multer({
+  storage,
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase()
+    if (ALLOWED_MIME_TYPES.includes(file.mimetype) || ALLOWED_EXTENSIONS.includes(ext)) {
+      cb(null, true)
+    } else {
+      cb(new Error(`不支持的文件类型: ${ext}，仅支持 PDF/DOC/DOCX/JPG/JPEG`), false)
+    }
+  },
+  limits: { fileSize: 100 * 1024 * 1024 } // 100MB
+})
 
 // ============ 数据库初始化 ============
 let db
@@ -114,6 +211,7 @@ async function initDatabase() {
       address TEXT,
       status INTEGER DEFAULT 1,
       urgency INTEGER DEFAULT 1,
+      isDeleted INTEGER DEFAULT 0,
       remark TEXT,
       progress INTEGER DEFAULT 0,
       processStatus TEXT,
@@ -228,6 +326,31 @@ async function initDatabase() {
     )
   `)
 
+  // 字典表
+  db.run(`
+    CREATE TABLE IF NOT EXISTS dictionaries (
+      id TEXT PRIMARY KEY,
+      dict_type TEXT NOT NULL,
+      item_label TEXT NOT NULL,
+      item_value TEXT NOT NULL,
+      sort_order INTEGER DEFAULT 0
+    )
+  `)
+
+  // 项目边界（红线）表
+  db.run(`
+    CREATE TABLE IF NOT EXISTS project_boundaries (
+      id TEXT PRIMARY KEY,
+      projectId TEXT NOT NULL,
+      geometryJson TEXT,
+      fileName TEXT,
+      centroidLat REAL,
+      centroidLon REAL,
+      bounds TEXT,
+      createdAt TEXT DEFAULT (datetime('now','localtime'))
+    )
+  `)
+
   // 备份记录表
   db.run(`
     CREATE TABLE IF NOT EXISTS backup_records (
@@ -239,6 +362,12 @@ async function initDatabase() {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )
   `)
+
+  // ============ 数据库迁移：为已有数据库添加 isDeleted 列 ============
+  try {
+    db.run('ALTER TABLE projects ADD COLUMN isDeleted INTEGER DEFAULT 0')
+    console.log('✅ 数据库迁移：已添加 isDeleted 列')
+  } catch { /* 列已存在，跳过 */ }
 
   // ============ 数据库索引（所有表建立后统一创建）============
   db.run(`CREATE INDEX IF NOT EXISTS idx_attachments_projectId ON attachments(projectId)`)
@@ -253,9 +382,48 @@ async function initDatabase() {
   ]
 
   initUsers.forEach(u => {
-    const hashedPassword = hashPassword(u.password)
+    // 初始化时使用同步版 bcrypt，避免 async 问题
+    const hashedPassword = isOldHash(u.password) ? hashPasswordSync(u.password) : u.password
+    // 仅当用户不存在时插入（INSERT OR IGNORE），避免覆盖已有 bcrypt 密码
+    const existing = db.exec('SELECT password FROM users WHERE id = ?', [u.id])
+    if (existing.length && existing[0].values.length) {
+      const currentHash = existing[0].values[0][0]
+      // 如果是旧版SHA256哈希，升级为bcrypt
+      if (isOldHash(currentHash)) {
+        db.run('UPDATE users SET password = ? WHERE id = ?', [hashPasswordSync(u.password), u.id])
+      }
+      return
+    }
     db.run('INSERT OR IGNORE INTO users (id, username, password, name, role, roleName) VALUES (?, ?, ?, ?, ?, ?)',
       [u.id, u.username, hashedPassword, u.name, u.role, u.roleName])
+  })
+
+  // 初始化默认字典数据
+  const defaultDicts = [
+    { dictType: "projectType", items: [
+      { label: "考古勘探项目", value: "PROSPECTING" },
+      { label: "考古发掘项目", value: "EXCAVATION" },
+      { label: "文物保护项目", value: "PROTECTION" },
+      { label: "考古调查项目", value: "SURVEY" }
+    ]},
+    { dictType: "projectStatus", items: [
+      { label: "正常", value: "1" },
+      { label: "停用", value: "0" }
+    ]}
+  ]
+  defaultDicts.forEach(({ dictType, items }) => {
+    // 先检查该类型是否已有数据，避免每次重启重复插入
+    const existing = db.exec("SELECT COUNT(*) FROM dictionaries WHERE dict_type = ?", [dictType])
+    const count = (existing.length && existing[0].values.length) ? existing[0].values[0][0] : 0
+    if (count > 0) return
+
+    items.forEach((item, idx) => {
+      const dictId = `DICT${Date.now()}${Math.random().toString(36).substr(2, 4)}`
+      db.run(
+        "INSERT INTO dictionaries (id, dict_type, item_label, item_value, sort_order) VALUES (?, ?, ?, ?, ?)",
+        [dictId, dictType, item.label, item.value, idx + 1]
+      )
+    })
   })
 
   // 保存数据库
@@ -269,6 +437,13 @@ function saveDatabase() {
   fs.writeFileSync(join(__dirname, 'data.db'), buffer)
 }
 
+// ============ 安全配置 ============
+const JWT_SECRET = process.env.JWT_SECRET || 'lz_prospecting_jwt_2026_secret'
+const JWT_ACCESS_EXPIRES = '2h'     // Access Token 有效期
+const JWT_REFRESH_EXPIRES = '7d'    // Refresh Token 有效期
+const BCRYPT_ROUNDS = 8             // bcrypt 哈希轮次（8轮足够安全，登录延迟~100ms）
+const OLD_SALT = 'lz_prospecting_2024' // 旧版SHA256 SALT，用于过渡期兼容
+
 // ============ 辅助函数 ============
 const formatResponse = (data, message = 'success', code = 200) => ({ code, message, data })
 
@@ -277,30 +452,102 @@ function generateETag(data) {
   return crypto.createHash('md5').update(JSON.stringify(data)).digest('hex')
 }
 
-// 密码哈希函数
-const SALT = 'lz_prospecting_2024'
-function hashPassword(password) {
-  return crypto.createHash('sha256').update(password + SALT).digest('hex').substring(0, 32)
-}
-function verifyPassword(plainPassword, hashedPassword) {
-  return hashPassword(plainPassword) === hashedPassword
+// ============ 密码哈希（bcrypt，带旧版兼容） ============
+
+/** 新密码：使用 bcrypt 哈希 */
+async function hashPassword(password) {
+  return bcrypt.hash(password, BCRYPT_ROUNDS)
 }
 
-// 获取当前登录用户
+/** 同步版哈希（用于初始化种子数据，bcrypt.hashSync） */
+function hashPasswordSync(password) {
+  return bcrypt.hashSync(password, BCRYPT_ROUNDS)
+}
+
+/**
+ * 验证密码：优先 bcrypt，失败时 fallback 到旧版 SHA256
+ * 如果通过旧版验证，自动将密码升级为 bcrypt
+ */
+async function verifyPassword(plainPassword, storedHash) {
+  // 1. 先尝试 bcrypt 验证
+  try {
+    const bcryptResult = await bcrypt.compare(plainPassword, storedHash)
+    if (bcryptResult) return { valid: true, upgraded: false }
+  } catch { /* storedHash 不是 bcrypt 格式，继续 fallback */ }
+
+  // 2. fallback 到旧版 SHA256（过渡期兼容）
+  const oldHash = crypto.createHash('sha256').update(plainPassword + OLD_SALT).digest('hex').substring(0, 32)
+  if (oldHash === storedHash) {
+    return { valid: true, upgraded: true } // 需要升级到 bcrypt
+  }
+
+  return { valid: false, upgraded: false }
+}
+
+/** 同步版旧哈希验证（仅用于初始化时的 fallback 判断） */
+function isOldHash(storedHash) {
+  return storedHash && storedHash.length <= 32 // bcrypt 哈希是60字符
+}
+
+// ============ JWT Token 生成 ============
+
+/** 生成 Access Token + Refresh Token 对 */
+function generateTokens(user) {
+  const payload = {
+    id: user.id,
+    username: user.username,
+    name: user.name,
+    role: user.role
+  }
+  const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_ACCESS_EXPIRES })
+  const refreshToken = jwt.sign({ id: user.id, type: 'refresh' }, JWT_SECRET, { expiresIn: JWT_REFRESH_EXPIRES })
+  return { accessToken, refreshToken }
+}
+
+/** 刷新 Access Token */
+function refreshAccessToken(refreshToken) {
+  try {
+    const decoded = jwt.verify(refreshToken, JWT_SECRET)
+    if (decoded.type !== 'refresh') return null
+    // 从数据库查用户信息
+    const result = db.exec('SELECT id, username, name, role FROM users WHERE id = ?', [decoded.id])
+    if (!result.length || !result[0].values.length) return null
+    const user = result[0].values[0]
+    const cols = result[0].columns
+    const userObj = {}
+    cols.forEach((col, i) => userObj[col] = user[i])
+    return jwt.sign(userObj, JWT_SECRET, { expiresIn: JWT_ACCESS_EXPIRES })
+  } catch {
+    return null
+  }
+}
+
+// ============ 认证中间件 ============
+
+/** 从 JWT 解析当前用户 */
 function getCurrentUser(req) {
   const authHeader = req.headers.authorization
-  if (authHeader && authHeader.startsWith('Bearer REAL_TOKEN_')) {
-    const userStr = req.headers['x-user-info']
-    if (userStr) {
-      try {
-        return JSON.parse(decodeURIComponent(userStr))
-      } catch {
-        return null
-      }
-    }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null
+
+  const token = authHeader.split(' ')[1]
+  try {
+    return jwt.verify(token, JWT_SECRET)
+  } catch {
+    return null
   }
-  return null
 }
+
+/** 路由保护中间件：验证 JWT，未登录返回 401 */
+function authenticate(req, res, next) {
+  const user = getCurrentUser(req)
+  if (!user) {
+    return res.status(401).json(formatResponse(null, '未登录或Token已过期', 401))
+  }
+  req.user = user
+  next()
+}
+
+// ============ 操作日志 ============
 
 // 获取客户端IP地址
 function getClientIp(req) {
@@ -310,7 +557,7 @@ function getClientIp(req) {
          'unknown'
 }
 
-// 操作日志记录函数
+// 记录操作日志
 function logOperation(req, operationType, targetType, targetId, description) {
   const currentUser = getCurrentUser(req)
   const operator = currentUser ? (currentUser.username || currentUser.name || 'unknown') : 'anonymous'
@@ -325,79 +572,96 @@ function logOperation(req, operationType, targetType, targetId, description) {
   saveDatabase()
 }
 
-// ============ 认证API ============
-app.post('/api/auth/login', (req, res) => {
+// ============ 认证API（JWT版） ============
+
+/** POST /api/auth/login — 登录，返回 JWT token 对 */
+app.post('/api/auth/login', async (req, res) => {
   const { username, password } = req.body
-  const result = db.exec('SELECT * FROM users WHERE username = ?', [username])
-  if (result.length > 0 && result[0].values.length > 0) {
+  try {
+    const result = db.exec('SELECT * FROM users WHERE username = ?', [username])
+    if (!result.length || !result[0].values.length) {
+      return res.status(401).json(formatResponse(null, '用户名或密码错误', 401))
+    }
+
     const user = result[0].values[0]
     const columns = result[0].columns
     const userObj = {}
     columns.forEach((col, i) => userObj[col] = user[i])
 
-    // 验证密码哈希
-    if (!verifyPassword(password, userObj.password)) {
+    // 验证密码（bcrypt优先，SHA256 fallback）
+    const { valid, upgraded } = await verifyPassword(password, userObj.password)
+    if (!valid) {
       return res.status(401).json(formatResponse(null, '用户名或密码错误', 401))
     }
 
-    const token = `REAL_TOKEN_${Date.now()}_${uuidv4().substr(0, 9)}`
+    // 如果密码是旧版SHA256，自动升级为bcrypt
+    if (upgraded) {
+      const newHash = await hashPassword(password)
+      db.run('UPDATE users SET password = ? WHERE id = ?', [newHash, userObj.id])
+      saveDatabase()
+    }
+
+    // 生成JWT双Token
+    const { accessToken, refreshToken } = generateTokens(userObj)
     const { password: _, ...userInfo } = userObj
 
     // 记录登录日志
     logOperation(req, 'LOGIN', 'USER', userObj.id, `用户 ${userObj.name || username} 登录系统`)
 
-    res.json(formatResponse({ token, user: userInfo, expiresIn: 7 * 24 * 60 * 60 * 1000 }))
-  } else {
-    res.status(401).json(formatResponse(null, '用户名或密码错误', 401))
+    res.json(formatResponse({
+      accessToken,
+      refreshToken,
+      user: userInfo,
+      expiresIn: 2 * 60 * 60 * 1000 // 2小时，与前端约定一致
+    }))
+  } catch (e) {
+    console.error('登录异常:', e)
+    res.status(500).json(formatResponse(null, '服务器错误', 500))
   }
 })
 
-app.post('/api/auth/logout', (req, res) => {
-  // 记录登出日志
-  const currentUser = getCurrentUser(req)
-  if (currentUser) {
-    logOperation(req, 'LOGOUT', 'USER', currentUser.id, `用户 ${currentUser.name || currentUser.username} 退出系统`)
-  }
+/** POST /api/auth/logout — 登出 */
+app.post('/api/auth/logout', authenticate, (req, res) => {
+  logOperation(req, 'LOGOUT', 'USER', req.user.id, `用户 ${req.user.name || req.user.username} 退出系统`)
   res.json(formatResponse(null, '退出成功'))
 })
 
-app.get('/api/auth/current', (req, res) => {
-  const authHeader = req.headers.authorization
-  if (authHeader && authHeader.startsWith('Bearer REAL_TOKEN_')) {
-    const userStr = req.headers['x-user-info']
-    if (userStr) {
-      try {
-        const user = JSON.parse(decodeURIComponent(userStr))
-        res.json(formatResponse(user))
-      } catch {
-        res.status(401).json(formatResponse(null, '用户信息无效', 401))
-      }
-    } else {
-      res.status(401).json(formatResponse(null, '未登录', 401))
-    }
-  } else {
-    res.status(401).json(formatResponse(null, '未登录', 401))
+/** GET /api/auth/current — 获取当前登录用户（从JWT解析） */
+app.get('/api/auth/current', authenticate, (req, res) => {
+  // 从数据库获取完整用户信息
+  const result = db.exec('SELECT id, username, name, phone, email, role, roleName, status, createTime FROM users WHERE id = ?', [req.user.id])
+  if (!result.length || !result[0].values.length) {
+    return res.status(401).json(formatResponse(null, '用户不存在', 401))
   }
+  const cols = result[0].columns
+  const user = {}
+  cols.forEach((col, i) => user[col] = result[0].values[0][i])
+  res.json(formatResponse(user))
 })
 
-// 获取当前登录用户 (与 /api/auth/current 功能相同)
-app.get('/api/auth/me', (req, res) => {
-  const authHeader = req.headers.authorization
-  if (authHeader && authHeader.startsWith('Bearer REAL_TOKEN_')) {
-    const userStr = req.headers['x-user-info']
-    if (userStr) {
-      try {
-        const user = JSON.parse(decodeURIComponent(userStr))
-        res.json(formatResponse(user))
-      } catch {
-        res.status(401).json(formatResponse(null, '用户信息无效', 401))
-      }
-    } else {
-      res.status(401).json(formatResponse(null, '未登录', 401))
-    }
-  } else {
-    res.status(401).json(formatResponse(null, '未登录', 401))
+/** GET /api/auth/me — 同 /current 的别名 */
+app.get('/api/auth/me', authenticate, (req, res) => {
+  const result = db.exec('SELECT id, username, name, phone, email, role, roleName, status, createTime FROM users WHERE id = ?', [req.user.id])
+  if (!result.length || !result[0].values.length) {
+    return res.status(401).json(formatResponse(null, '用户不存在', 401))
   }
+  const cols = result[0].columns
+  const user = {}
+  cols.forEach((col, i) => user[col] = result[0].values[0][i])
+  res.json(formatResponse(user))
+})
+
+/** POST /api/auth/refresh — 用 Refresh Token 换新的 Access Token */
+app.post('/api/auth/refresh', (req, res) => {
+  const { refreshToken } = req.body
+  if (!refreshToken) {
+    return res.status(400).json(formatResponse(null, '缺少refreshToken', 400))
+  }
+  const newAccessToken = refreshAccessToken(refreshToken)
+  if (!newAccessToken) {
+    return res.status(401).json(formatResponse(null, 'RefreshToken无效或已过期', 401))
+  }
+  res.json(formatResponse({ accessToken: newAccessToken }))
 })
 
 // ============ 项目类型API ============
@@ -412,7 +676,7 @@ app.get('/api/projects/types', (req, res) => {
 app.get('/api/projects', (req, res) => {
   const { keyword, type, status, personnel, entrustingUnit, page = 1, pageSize = 20, includeArchived } = req.query
 
-  let sql = 'SELECT * FROM projects WHERE 1=1'
+  let sql = 'SELECT * FROM projects WHERE isDeleted = 0'
   const params = []
 
   if (includeArchived !== 'true') {
@@ -454,9 +718,103 @@ app.get('/api/projects', (req, res) => {
 
   const pages = Math.ceil(total / parseInt(pageSize))
 
+  // 附加 subStatus 和 phaseName 字段
+  const phases = getProjectPhases()
+  const phaseNameMap = {}
+  phases.forEach(p => { phaseNameMap[p.id] = p.name })
+  const enrichedProjects = projects.map(row => ({
+    ...row,
+    subStatus: deriveSubStatusServer(row),
+    phaseName: phaseNameMap[row.processPhase] || '未知阶段'
+  }))
+
   // ============ 1.3 添加 Cache-Control ============
   res.set('Cache-Control', 'public, max-age=300') // 5分钟公共缓存
-  res.json(formatResponse({ records: projects, total, pages, page: parseInt(page), pageSize: parseInt(pageSize) }))
+  res.json(formatResponse({ records: enrichedProjects, total, pages, page: parseInt(page), pageSize: parseInt(pageSize) }))
+})
+
+// ============ 归档列表API（必须在 :id 之前注册，避免 /archived 被 :id 捕获） ============
+app.get('/api/projects/archived', (req, res) => {
+  const { keyword, page = 1, pageSize = 20 } = req.query
+  let sql = 'SELECT * FROM projects WHERE isArchived = 1 AND isDeleted = 0'
+  const params = []
+  if (keyword) { sql += ' AND name LIKE ?'; params.push(`%${keyword}%`) }
+  const countResult = db.exec(sql.replace('SELECT *', 'SELECT COUNT(*) as total'), params)
+  const total = countResult.length > 0 ? countResult[0].values[0][0] : 0
+  sql += ' ORDER BY archivedTime DESC LIMIT ? OFFSET ?'
+  params.push(parseInt(pageSize), (parseInt(page) - 1) * parseInt(pageSize))
+  const result = db.exec(sql, params)
+  const projects = result.length > 0 ? result[0].values.map(row => {
+    const obj = {}
+    result[0].columns.forEach((col, i) => obj[col] = row[i])
+    return obj
+  }) : []
+  res.json(formatResponse({ records: projects, total, pages: Math.ceil(total / parseInt(pageSize)), page: parseInt(page), pageSize: parseInt(pageSize) }))
+})
+
+// ===== 回收站 API（在 :id 之前注册，避免 "deleted" 被 :id 捕获） =====
+app.get('/api/projects/deleted', (req, res) => {
+  const sql = 'SELECT * FROM projects WHERE isDeleted = 1 ORDER BY createTime DESC'
+  const result = db.exec(sql)
+  const projects = result.length > 0 ? result[0].values.map(row => {
+    const obj = {}
+    result[0].columns.forEach((col, i) => obj[col] = row[i])
+    return obj
+  }) : []
+  res.json(formatResponse(projects))
+})
+
+app.post('/api/projects/:id/restore', (req, res) => {
+  db.run('UPDATE projects SET isDeleted = 0 WHERE projectId = ?', [req.params.id])
+  saveDatabase()
+  logOperation(req, 'RESTORE', 'PROJECT', req.params.id, '恢复项目')
+  res.json(formatResponse(null, '项目已恢复'))
+})
+
+app.delete('/api/projects/:id/permanent', (req, res) => {
+  const projectResult = db.exec('SELECT name FROM projects WHERE projectId = ?', [req.params.id])
+  const projectName = projectResult.length > 0 && projectResult[0].values.length > 0 ? projectResult[0].values[0][0] : req.params.id
+  db.run('DELETE FROM project_events WHERE projectId = ?', [req.params.id])
+  db.run('DELETE FROM attachments WHERE projectId = ?', [req.params.id])
+  db.run('DELETE FROM daily_logs WHERE projectId = ?', [req.params.id])
+  db.run('DELETE FROM projects WHERE projectId = ?', [req.params.id])
+  saveDatabase()
+  logOperation(req, 'PERMANENT_DELETE', 'PROJECT', req.params.id, `永久删除项目: ${projectName}`)
+  res.json(formatResponse(null, '已永久删除'))
+})
+
+// ============ 项目边界（红线）API ============
+app.get('/api/project-boundaries', (req, res) => {
+  const result = db.exec('SELECT * FROM project_boundaries ORDER BY createdAt DESC')
+  const data = result.length > 0 ? result[0].values.map(row => {
+    const obj = {}
+    result[0].columns.forEach((col, i) => obj[col] = row[i])
+    return obj
+  }) : []
+  res.json(formatResponse(data))
+})
+
+app.post('/api/project-boundaries', (req, res) => {
+  const { projectId, geometryJson, fileName, centroidLat, centroidLon, bounds } = req.body
+  if (!projectId || !geometryJson) {
+    return res.status(400).json(formatResponse(null, '缺少项目ID或红线数据', 400))
+  }
+  db.run('DELETE FROM project_boundaries WHERE projectId = ?', [projectId])
+  const id = `BDY${Date.now()}`
+  db.run(
+    'INSERT INTO project_boundaries (id, projectId, geometryJson, fileName, centroidLat, centroidLon, bounds) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [id, projectId, geometryJson, fileName || '', centroidLat || null, centroidLon || null, bounds || '']
+  )
+  saveDatabase()
+  logOperation(req, 'UPLOAD_BOUNDARY', 'PROJECT', projectId, `上传红线: ${fileName || '未知'}`)
+  res.json(formatResponse({ id, projectId }, '红线上传成功'))
+})
+
+app.delete('/api/project-boundaries/:id', (req, res) => {
+  db.run('DELETE FROM project_boundaries WHERE id = ? OR projectId = ?', [req.params.id, req.params.id])
+  saveDatabase()
+  logOperation(req, 'DELETE_BOUNDARY', 'PROJECT', req.params.id, `删除项目红线`)
+  res.json(formatResponse(null, '红线已删除'))
 })
 
 // ============ 项目详情API ============
@@ -492,6 +850,19 @@ app.post('/api/projects', (req, res) => {
 
 app.put('/api/projects/:id', (req, res) => {
   const projectId = req.params.id
+  const { processPhase } = req.body
+
+  // 动态校验 processPhase（从字典获取合法值）
+  if (processPhase !== undefined) {
+    const phases = getProjectPhases()
+    const validIds = phases.map(p => p.id)
+    if (!validIds.includes(Number(processPhase))) {
+      return res.status(400).json({
+        error: `processPhase 无效，可选值: ${validIds.join(', ')}`
+      })
+    }
+  }
+
   const fields = Object.keys(req.body)
   const values = fields.map(k => req.body[k])
 
@@ -514,22 +885,15 @@ app.put('/api/projects/:id', (req, res) => {
 })
 
 app.delete('/api/projects/:id', (req, res) => {
-  // 先获取项目名称用于日志
+  // 软删除：设置 isDeleted=1，不物理删除数据
   const projectResult = db.exec('SELECT name FROM projects WHERE projectId = ?', [req.params.id])
   const projectName = projectResult.length > 0 && projectResult[0].values.length > 0 ? projectResult[0].values[0][0] : req.params.id
 
-  db.run('DELETE FROM project_events WHERE projectId = ?', [req.params.id])
-  db.run('DELETE FROM attachments WHERE projectId = ?', [req.params.id])
-  db.run('DELETE FROM daily_logs WHERE projectId = ?', [req.params.id])
-  db.run('DELETE FROM projects WHERE projectId = ?', [req.params.id])
+  db.run('UPDATE projects SET isDeleted = 1 WHERE projectId = ?', [req.params.id])
   saveDatabase()
-
-  // 记录删除项目日志
-  logOperation(req, 'DELETE', 'PROJECT', req.params.id, `删除项目: ${projectName}`)
-
-  res.json(formatResponse(null, '删除成功'))
+  logOperation(req, 'DELETE', 'PROJECT', req.params.id, `删除项目(软删除): ${projectName}`)
+  res.json(formatResponse(null, '已移至回收站'))
 })
-
 // ============ 事件API ============
 app.get('/api/projects/:id/events', (req, res) => {
   const result = db.exec('SELECT * FROM project_events WHERE projectId = ? ORDER BY createTime DESC', [req.params.id])
@@ -589,6 +953,7 @@ app.put('/api/events/:eventId', (req, res) => {
   if (result.length > 0 && result[0].values.length > 0) {
     const evt = {}
     result[0].columns.forEach((col, i) => evt[col] = result[0].values[0][i])
+    logOperation(req, 'UPDATE', 'EVENT', req.params.eventId, `更新事件: ${evt.event}`)
     res.json(formatResponse(evt, '更新成功'))
   } else {
     res.status(404).json(formatResponse(null, '事件不存在', 404))
@@ -826,7 +1191,7 @@ app.get('/api/users', (req, res) => {
   res.json(formatResponse({ records: users, total, pages: Math.ceil(total / parseInt(pageSize)), page: parseInt(page), pageSize: parseInt(pageSize) }))
 })
 
-app.post('/api/users', (req, res) => {
+app.post('/api/users', async (req, res) => {
   const id = `USR${Date.now()}`
   const { username, password, name, phone, email, role = 'USER', roleName = '普通用户' } = req.body
 
@@ -835,8 +1200,8 @@ app.post('/api/users', (req, res) => {
     return res.status(400).json(formatResponse(null, '用户名已存在', 400))
   }
 
-  // 密码哈希存储
-  const hashedPassword = hashPassword(password)
+  // bcrypt 异步哈希存储
+  const hashedPassword = await hashPassword(password)
   db.run('INSERT INTO users (id, username, password, name, phone, email, role, roleName) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     [id, username, hashedPassword, name, phone, email, role, roleName])
   saveDatabase()
@@ -851,13 +1216,13 @@ app.post('/api/users', (req, res) => {
   res.json(formatResponse(user, '创建成功'))
 })
 
-app.put('/api/users/:id', (req, res) => {
+app.put('/api/users/:id', async (req, res) => {
   const { username, password, name, phone, email, role, roleName, status } = req.body
   const fields = []
   const values = []
 
   if (username) { fields.push('username = ?'); values.push(username) }
-  if (password) { fields.push('password = ?'); values.push(hashPassword(password)) }
+  if (password) { fields.push('password = ?'); values.push(await hashPassword(password)) }
   if (name !== undefined) { fields.push('name = ?'); values.push(name) }
   if (phone !== undefined) { fields.push('phone = ?'); values.push(phone) }
   if (email !== undefined) { fields.push('email = ?'); values.push(email) }
@@ -909,43 +1274,65 @@ app.delete('/api/users/:id', (req, res) => {
   res.json(formatResponse(null, '删除成功'))
 })
 
-app.post('/api/users/:id/reset-password', (req, res) => {
+app.post('/api/users/:id/reset-password', async (req, res) => {
   const currentUser = getCurrentUser(req)
   // 只有管理员可以重置密码
   if (!currentUser || currentUser.role !== 'ADMIN') {
     return res.status(403).json(formatResponse(null, '只有管理员可以重置密码', 403))
   }
   const newPassword = '123456'
-  const hashedPassword = hashPassword(newPassword)
+  const hashedPassword = await hashPassword(newPassword)
   db.run('UPDATE users SET password = ? WHERE id = ?', [hashedPassword, req.params.id])
   saveDatabase()
+  logOperation(req, 'RESET_PASSWORD', 'USER', req.params.id, '重置用户密码')
   res.json(formatResponse(null, '密码已重置'))
 })
 
 // ============ 项目统计API ============
 app.get('/api/statistics', (req, res) => {
-  const totalResult = db.exec('SELECT COUNT(*) as count FROM projects')
+  const totalResult = db.exec('SELECT COUNT(*) as count FROM projects WHERE isDeleted = 0')
   const total = totalResult.length > 0 ? totalResult[0].values[0][0] : 0
-  const normalResult = db.exec('SELECT COUNT(*) as count FROM projects WHERE status = 1')
+  const normalResult = db.exec('SELECT COUNT(*) as count FROM projects WHERE status = 1 AND isDeleted = 0')
   const normal = normalResult.length > 0 ? normalResult[0].values[0][0] : 0
   const abnormal = total - normal
 
-  // 统计每个子阶段的项目数量
-  const phaseStats = {}
-  PROJECT_PHASES.forEach((phase, index) => {
-    phaseStats[phase] = 0
+  // 获取所有项目用于统计
+  const allProjectsResult = db.exec('SELECT * FROM projects')
+  const allProjects = allProjectsResult.length > 0 ? allProjectsResult[0].values.map(row => {
+    const obj = {}
+    allProjectsResult[0].columns.forEach((col, i) => obj[col] = row[i])
+    return obj
+  }) : []
+
+  // 动态构建阶段统计（字典驱动）
+  const phases = getProjectPhases()
+  const colors = getPhaseColors()
+  const phaseStatsMap = {}
+  phases.forEach(phase => {
+    phaseStatsMap[phase.id] = {
+      phaseId: phase.id,
+      phaseName: phase.name,
+      color: colors[phase.id] || '#9ca3af',
+      count: 0,
+      subStats: getPhaseSubStatus(phase.id).map(sub => ({
+        subId: sub.id,
+        subName: sub.name,
+        count: 0
+      }))
+    }
   })
 
-  // 从 processPhase 字段统计 (数字1-10对应子阶段)
-  const phaseResult = db.exec('SELECT processPhase, COUNT(*) as count FROM projects WHERE processPhase IS NOT NULL AND processPhase > 0 AND processPhase <= 10 GROUP BY processPhase')
-  if (phaseResult.length > 0) {
-    phaseResult[0].values.forEach(row => {
-      const phaseIndex = row[0] - 1
-      if (phaseIndex >= 0 && phaseIndex < PROJECT_PHASES) {
-        phaseStats[PROJECT_PHASES[phaseIndex]] = row[1]
-      }
-    })
-  }
+  // 统计各阶段项目数
+  allProjects.forEach(p => {
+    const phaseId = p.processPhase || 1
+    if (phaseStatsMap[phaseId]) {
+      phaseStatsMap[phaseId].count++
+      const subId = deriveSubStatusServer(p)
+      const subEntry = phaseStatsMap[phaseId].subStats.find(s => s.subId === subId)
+      if (subEntry) subEntry.count++
+    }
+  })
+  const phaseStats = Object.values(phaseStatsMap)
 
   const statsData = { total, normal, abnormal, phaseStats }
 
@@ -1009,6 +1396,259 @@ app.get('/api/operation-logs', (req, res) => {
   res.json(formatResponse({ records: logs, total, pages: Math.ceil(total / parseInt(pageSize)), page: parseInt(page), pageSize: parseInt(pageSize) }))
 })
 
+// ============ 字典API ============
+// 新接口：支持 groupByType=true 参数（前端字典Store使用）
+app.get('/api/dictionaries', (req, res) => {
+  const { groupByType, dictType } = req.query
+  let sql = "SELECT * FROM dictionaries ORDER BY dict_type, sort_order"
+  const params = []
+
+  if (dictType) {
+    sql = "SELECT * FROM dictionaries WHERE dict_type = ? ORDER BY sort_order"
+    params.push(dictType)
+  }
+
+  const result = db.exec(sql, params)
+  if (!result.length) {
+    return res.json(formatResponse(groupByType === 'true' ? {} : []))
+  }
+
+  const items = result[0].values.map(row => {
+    const obj = {}
+    result[0].columns.forEach((col, i) => obj[col] = row[i])
+    // 标准化字段名，兼容前端期望的 label/value/sort_order
+    return {
+      id: obj.id,
+      dict_type: obj.dict_type,
+      label: obj.item_label,
+      value: obj.item_value,
+      sort_order: obj.sort_order
+    }
+  })
+
+  // 读取 type_labels（类型别名）
+  let typeLabels = {}
+  try {
+    const labelResult = db.exec("SELECT * FROM type_labels")
+    if (labelResult.length && labelResult[0].values.length) {
+      labelResult[0].values.forEach(row => {
+        const obj = {}
+        labelResult[0].columns.forEach((col, i) => obj[col] = row[i])
+        typeLabels[obj.dict_type] = obj.display_name
+      })
+    }
+  } catch { /* type_labels 表可能不存在 */ }
+
+  if (groupByType === 'true') {
+    const grouped = {}
+    items.forEach(item => {
+      if (!grouped[item.dict_type]) grouped[item.dict_type] = []
+      grouped[item.dict_type].push(item)
+    })
+    return res.json({ code: 200, message: 'success', data: grouped, typeLabels })
+  }
+
+  res.json(formatResponse(items))
+})
+
+app.get('/api/dictionary', (req, res) => {
+  const result = db.exec("SELECT * FROM dictionaries ORDER BY dict_type, sort_order")
+  if (!result.length) {
+    return res.json(formatResponse({}))
+  }
+  const dict = {}
+  result[0].values.forEach(row => {
+    const obj = {}
+    result[0].columns.forEach((col, i) => obj[col] = row[i])
+    if (!dict[obj.dict_type]) dict[obj.dict_type] = []
+    dict[obj.dict_type].push({ label: obj.item_label, value: obj.item_value, sortOrder: obj.sort_order })
+  })
+  res.json(formatResponse(dict))
+})
+
+app.post('/api/dictionary/item', (req, res) => {
+  const { dictType, label, value } = req.body
+  if (!dictType || !label || !value) {
+    return res.status(400).json(formatResponse(null, "参数不完整", 400))
+  }
+  const id = `DICT${Date.now()}${Math.random().toString(36).substr(2, 4)}`
+  // 获取当前最大排序号
+  const sortResult = db.exec("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM dictionaries WHERE dict_type = ?", [dictType])
+  const sortOrder = sortResult.length > 0 ? sortResult[0].values[0][0] : 1
+  db.run("INSERT INTO dictionaries (id, dict_type, item_label, item_value, sort_order) VALUES (?, ?, ?, ?, ?)",
+    [id, dictType, label, value, sortOrder])
+  saveDatabase()
+  logOperation(req, 'CREATE', 'DICTIONARY', id, `添加字典项: ${dictType} -> ${label}`)
+  res.json(formatResponse({ id, dictType, label, value, sortOrder }, "添加成功"))
+})
+
+app.put('/api/dictionary/item', (req, res) => {
+  const { dictType, label, value, sortOrder } = req.body
+  if (!dictType || !label || !value) {
+    return res.status(400).json(formatResponse(null, "参数不完整", 400))
+  }
+  db.run("UPDATE dictionaries SET item_label = ?, sort_order = ? WHERE dict_type = ? AND item_value = ?",
+    [label, sortOrder || 0, dictType, value])
+  saveDatabase()
+  logOperation(req, 'UPDATE', 'DICTIONARY', value, `更新字典项: ${dictType} -> ${label}`)
+  res.json(formatResponse(null, "更新成功"))
+})
+
+app.delete('/api/dictionary/item', (req, res) => {
+  const { dictType, value } = req.body
+  if (!dictType || !value) {
+    return res.status(400).json(formatResponse(null, "参数不完整", 400))
+  }
+  db.run("DELETE FROM dictionaries WHERE dict_type = ? AND item_value = ?", [dictType, value])
+  saveDatabase()
+  logOperation(req, 'DELETE', 'DICTIONARY', value, `删除字典项: ${dictType} -> ${value}`)
+  res.json(formatResponse(null, "删除成功"))
+})
+
+app.put('/api/dictionary/sort', (req, res) => {
+  const { dictType, items } = req.body
+  if (!dictType || !items || !Array.isArray(items)) {
+    return res.status(400).json(formatResponse(null, "参数不完整", 400))
+  }
+  items.forEach((item, idx) => {
+    db.run("UPDATE dictionaries SET sort_order = ? WHERE dict_type = ? AND item_value = ?",
+      [idx + 1, dictType, item.value])
+  })
+  saveDatabase()
+  res.json(formatResponse(null, "排序已更新"))
+})
+
+// ============ 字典 RESTful API（匹配前端 src/api/dictionary.js 的路由） ============
+// ⚠️ 路由注册顺序至关重要：固定路径（如 /type-label）必须在参数路径（如 /:dictType）之前注册！
+
+// --- 固定路径路由（先注册，避免被 :dictType 或 :id 捕获） ---
+
+// GET /api/dictionaries/type-label — 获取所有类型显示名称
+app.get('/api/dictionaries/type-label', (req, res) => {
+  db.run(`CREATE TABLE IF NOT EXISTS type_labels (dict_type TEXT PRIMARY KEY, display_name TEXT NOT NULL)`)
+  const result = db.exec("SELECT * FROM type_labels")
+  if (!result.length) {
+    return res.json(formatResponse({}))
+  }
+  const labels = {}
+  result[0].values.forEach(row => {
+    const obj = {}
+    result[0].columns.forEach((col, i) => obj[col] = row[i])
+    labels[obj.dict_type] = obj.display_name
+  })
+  res.json(formatResponse(labels))
+})
+
+// PUT /api/dictionaries/type-label/:dictType — 更新类型显示名称（存储到 type_labels 表）
+app.put('/api/dictionaries/type-label/:dictType', (req, res) => {
+  const dictType = req.params.dictType
+  const { displayName } = req.body
+  if (!dictType || !displayName) {
+    return res.status(400).json(formatResponse(null, "参数不完整", 400))
+  }
+  db.run(`CREATE TABLE IF NOT EXISTS type_labels (dict_type TEXT PRIMARY KEY, display_name TEXT NOT NULL)`)
+  db.run("INSERT OR REPLACE INTO type_labels (dict_type, display_name) VALUES (?, ?)", [dictType, displayName])
+  saveDatabase()
+  res.json(formatResponse(null, "更新成功"))
+})
+
+// DELETE /api/dictionaries/type-label/:dictType — 恢复默认类型名称
+app.delete('/api/dictionaries/type-label/:dictType', (req, res) => {
+  const dictType = req.params.dictType
+  db.run(`CREATE TABLE IF NOT EXISTS type_labels (dict_type TEXT PRIMARY KEY, display_name TEXT NOT NULL)`)
+  db.run("DELETE FROM type_labels WHERE dict_type = ?", [dictType])
+  saveDatabase()
+  res.json(formatResponse(null, "已恢复默认名称"))
+})
+
+// PUT /api/dictionaries/:dictType/sort — 批量排序（3段路径，比 /:id 更具体）
+app.put('/api/dictionaries/:dictType/sort', (req, res) => {
+  const { dictType } = req.params
+  const { items } = req.body
+  if (!dictType || !items || !Array.isArray(items)) {
+    return res.status(400).json(formatResponse(null, "参数不完整", 400))
+  }
+  items.forEach((item, idx) => {
+    db.run("UPDATE dictionaries SET sort_order = ? WHERE dict_type = ? AND item_value = ?",
+      [idx + 1, dictType, item.value])
+  })
+  saveDatabase()
+  res.json(formatResponse(null, "排序已更新"))
+})
+
+// --- 参数路径路由（后注册，避免捕获上面的固定路径） ---
+
+// GET /api/dictionaries/:dictType — 获取指定类型的字典
+app.get('/api/dictionaries/:dictType', (req, res) => {
+  const dictType = req.params.dictType
+  const result = db.exec("SELECT * FROM dictionaries WHERE dict_type = ? ORDER BY sort_order", [dictType])
+  if (!result.length) {
+    return res.json(formatResponse([]))
+  }
+  const items = result[0].values.map(row => {
+    const obj = {}
+    result[0].columns.forEach((col, i) => obj[col] = row[i])
+    return {
+      id: obj.id,
+      dict_type: obj.dict_type,
+      label: obj.item_label,
+      value: obj.item_value,
+      sort_order: obj.sort_order
+    }
+  })
+  res.json(formatResponse(items))
+})
+
+// POST /api/dictionaries — 添加字典项（无参数路径冲突）
+app.post('/api/dictionaries', (req, res) => {
+  const { dictType, label, value } = req.body
+  if (!dictType || !label || !value) {
+    return res.status(400).json(formatResponse(null, "参数不完整", 400))
+  }
+  const id = `DICT${Date.now()}${Math.random().toString(36).substr(2, 4)}`
+  const sortResult = db.exec("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM dictionaries WHERE dict_type = ?", [dictType])
+  const sortOrder = sortResult.length > 0 ? sortResult[0].values[0][0] : 1
+  db.run("INSERT INTO dictionaries (id, dict_type, item_label, item_value, sort_order) VALUES (?, ?, ?, ?, ?)",
+    [id, dictType, label, value, sortOrder])
+  saveDatabase()
+  logOperation(req, 'CREATE', 'DICTIONARY', id, `添加字典项: ${dictType} -> ${label}`)
+  res.json(formatResponse({ id, dictType, label, value, sortOrder }, "添加成功"))
+})
+
+// PUT /api/dictionaries/:id — 更新字典项（2段路径，会在 /:dictType/sort 之后匹配）
+app.put('/api/dictionaries/:id', (req, res) => {
+  const { id } = req.params
+  const { label, value } = req.body
+  const result = db.exec("SELECT * FROM dictionaries WHERE id = ?", [id])
+  if (!result.length || !result[0].values.length) {
+    return res.status(404).json(formatResponse(null, "字典项不存在", 404))
+  }
+  const item = {}
+  result[0].columns.forEach((col, i) => item[col] = result[0].values[0][i])
+  const newLabel = label !== undefined ? label : item.item_label
+  const newValue = value !== undefined ? value : item.item_value
+  db.run("UPDATE dictionaries SET item_label = ?, item_value = ? WHERE id = ?",
+    [newLabel, newValue, id])
+  saveDatabase()
+  logOperation(req, 'UPDATE', 'DICTIONARY', id, `更新字典项: ${item.dict_type} -> ${newLabel}`)
+  res.json(formatResponse(null, "更新成功"))
+})
+
+// DELETE /api/dictionaries/:id — 删除字典项
+app.delete('/api/dictionaries/:id', (req, res) => {
+  const { id } = req.params
+  const result = db.exec("SELECT * FROM dictionaries WHERE id = ?", [id])
+  if (!result.length || !result[0].values.length) {
+    return res.status(404).json(formatResponse(null, "字典项不存在", 404))
+  }
+  const item = {}
+  result[0].columns.forEach((col, i) => item[col] = result[0].values[0][i])
+  db.run("DELETE FROM dictionaries WHERE id = ?", [id])
+  saveDatabase()
+  logOperation(req, 'DELETE', 'DICTIONARY', id, `删除字典项: ${item.dict_type} -> ${item.item_label}`)
+  res.json(formatResponse(null, "删除成功"))
+})
+
 // ============ 归档API ============
 app.post('/api/projects/:id/archive', (req, res) => {
   const result = db.exec('SELECT * FROM projects WHERE projectId = ?', [req.params.id])
@@ -1051,38 +1691,21 @@ app.post('/api/projects/:id/archive', (req, res) => {
   db.run('UPDATE projects SET isArchived = 1, archivedTime = ?, archiveAttachmentCheck = 1 WHERE projectId = ?', [archivedTime, req.params.id])
   saveDatabase()
 
+  logOperation(req, 'ARCHIVE', 'PROJECT', req.params.id, `归档项目: ${project.name}`)
+
   res.json(formatResponse({ canArchive: true, archivedTime, message: '归档成功' }, '归档成功'))
 })
 
-app.get('/api/projects/archived', (req, res) => {
-  const { keyword, page = 1, pageSize = 20 } = req.query
-
-  let sql = 'SELECT * FROM projects WHERE isArchived = 1'
-  const params = []
-
-  if (keyword) {
-    sql += ' AND name LIKE ?'
-    params.push(`%${keyword}%`)
-  }
-
-  const countResult = db.exec(sql.replace('SELECT *', 'SELECT COUNT(*) as total'), params)
-  const total = countResult.length > 0 ? countResult[0].values[0][0] : 0
-
-  sql += ' ORDER BY archivedTime DESC LIMIT ? OFFSET ?'
-  params.push(parseInt(pageSize), (parseInt(page) - 1) * parseInt(pageSize))
-
-  const result = db.exec(sql, params)
-  const projects = result.length > 0 ? result[0].values.map(row => {
-    const obj = {}
-    result[0].columns.forEach((col, i) => obj[col] = row[i])
-    return obj
-  }) : []
-  res.json(formatResponse({ records: projects, total, pages: Math.ceil(total / parseInt(pageSize)), page: parseInt(page), pageSize: parseInt(pageSize) }))
-})
-
 app.post('/api/projects/:id/unarchive', (req, res) => {
+  // 获取项目名称用于日志
+  const projectResult = db.exec('SELECT name FROM projects WHERE projectId = ?', [req.params.id])
+  const projectName = projectResult.length > 0 && projectResult[0].values.length > 0 ? projectResult[0].values[0][0] : req.params.id
+
   db.run('UPDATE projects SET isArchived = 0, archivedTime = NULL WHERE projectId = ?', [req.params.id])
   saveDatabase()
+
+  logOperation(req, 'UNARCHIVE', 'PROJECT', req.params.id, `取消归档项目: ${projectName}`)
+
   res.json(formatResponse(null, '取消归档成功'))
 })
 
@@ -1248,21 +1871,12 @@ app.post('/api/projects/batch-delete', (req, res) => {
 
   try {
     const placeholders = projectIds.map(() => '?').join(',')
-    // 先删除关联附件
-    db.run(`DELETE FROM attachments WHERE projectId IN (${placeholders})`, projectIds)
-    // 再删除项目
-    db.run(`DELETE FROM projects WHERE projectId IN (${placeholders})`, projectIds)
+    // 软删除：设置 isDeleted = 1
+    db.run(`UPDATE projects SET isDeleted = 1 WHERE projectId IN (${placeholders})`, projectIds)
     saveDatabase()
 
-    logOperation(
-      req,
-      'BATCH_DELETE',
-      'PROJECT',
-      projectIds.join(','),
-      `批量删除项目 ${projectIds.length} 个`
-    )
-
-    res.json(formatResponse({ deletedCount: projectIds.length }, `成功删除 ${projectIds.length} 个项目`))
+    logOperation(req, 'BATCH_DELETE', 'PROJECT', projectIds.join(','), `批量删除项目 ${projectIds.length} 个（软删除）`)
+    res.json(formatResponse({ deletedCount: projectIds.length }, `已将 ${projectIds.length} 个项目移至回收站`))
   } catch (err) {
     console.error('批量删除失败:', err)
     res.status(500).json(formatResponse(null, '批量删除失败', 500))
@@ -1320,6 +1934,8 @@ app.post('/api/projects/batch-export', (req, res) => {
 
     const columns = result[0].columns
     const rows = result[0].values
+
+    logOperation(req, 'BATCH_EXPORT', 'PROJECT', projectIds.join(','), `批量导出项目 ${projectIds.length} 个`)
 
     // 生成CSV
     const headers = ['项目编号', '项目名称', '项目类型', '委托单位', '项目领队', '地区', '面积(亩)',

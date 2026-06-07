@@ -1,3 +1,4 @@
+<!-- 归档项目 — 已归档项目列表 + 取消归档（旧版，新版用ProjectArchiveList） -->
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
@@ -160,12 +161,44 @@ onMounted(() => {
 <style scoped lang="scss">
 .archive-page {
   .page-header {
-    margin-bottom: 16px;
+    margin-bottom: 20px;
 
     .page-title {
-      font-size: 20px;
-      font-weight: 600;
-      color: #303133;
+      font-size: 24px;
+      font-weight: 800;
+      color: hsl(224 71% 4%);
+      position: relative;
+      padding-left: 14px;
+      letter-spacing: -0.02em;
+
+      &::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 4px;
+        height: 24px;
+        background: linear-gradient(
+          180deg,
+          hsl(var(--primary-h) var(--primary-s) var(--primary-l)),
+          hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) + 10%))
+        );
+        border-radius: 2px;
+      }
+    }
+  }
+
+  :deep(.el-card) {
+    background: hsl(0 0% 100% / 0.58);
+    backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    border: 1px solid hsl(0 0% 100% / 0.50);
+    border-radius: 20px;
+    box-shadow: var(--shadow-glass), var(--glass-inner-glow);
+
+    .el-card__body {
+      padding: 24px;
     }
   }
 
@@ -173,9 +206,44 @@ onMounted(() => {
     display: flex;
     gap: 12px;
     margin-bottom: 16px;
+    padding: 16px;
+    background: hsl(0 0% 100% / 0.40);
+    backdrop-filter: saturate(180%) blur(16px);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
+    border: 1px solid hsl(0 0% 100% / 0.50);
+    border-radius: 16px;
+    box-shadow: 0 2px 8px hsl(0 0% 0% / 0.03), var(--glass-inner-glow);
 
     .search-input {
       width: 300px;
+    }
+  }
+
+  :deep(.el-table) {
+    &::before, &::after {
+      display: none;
+    }
+
+    .el-table__header-wrapper th {
+      background: hsl(230 15% 96% / 0.60) !important;
+      color: hsl(220 9% 46%);
+      font-weight: 700;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      border-bottom: 1px solid hsl(220 13% 91% / 0.5);
+    }
+
+    td {
+      border-bottom: 1px solid hsl(220 13% 91% / 0.35);
+    }
+
+    .el-table__row:hover > td {
+      background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.04) !important;
+    }
+
+    .el-table__cell.gutter {
+      background: transparent;
     }
   }
 
@@ -183,6 +251,25 @@ onMounted(() => {
     display: flex;
     justify-content: flex-end;
     margin-top: 16px;
+  }
+}
+
+// ========== Dark mode ==========
+:global(html.dark) {
+  .archive-page {
+    :deep(.el-card) {
+      background: var(--glass-bg);
+      border-color: var(--glass-border);
+    }
+
+    .page-header .page-title {
+      color: hsl(210 40% 98%);
+    }
+
+    .search-container {
+      background: hsl(230 25% 14% / 0.45);
+      border-color: var(--glass-border);
+    }
   }
 }
 </style>

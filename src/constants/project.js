@@ -1,24 +1,33 @@
-// 良渚古城资产公司勘探项目管理平台 - 项目常量定义
+/**
+ * 项目业务常量定义
+ *
+ * 【这个文件是干嘛的】
+ * 定义整个平台共用的"死数据"——项目类型、材料清单、阶段流程、文件限制等。
+ * 所有页面都从这里引用，保证数据一致性。
+ *
+ * 【重要】阶段名称（PROJECT_PHASES）已迁移到字典驱动体系，
+ * 这里仅作为 fallback 默认值。实际运行时优先从 useDictionaryStore() 读取。
+ */
 
-// 项目类型
+/** 项目类型（目前只有"考古勘探项目"一种） */
 export const PROJECT_TYPES = [
   { id: 'PROSPECTING', name: '考古勘探项目' }
 ]
 
-// 项目状态
+/** 项目状态枚举 */
 export const PROJECT_STATUS = {
   ALL: 'all',
   NORMAL: 'true',
   ABNORMAL: 'false'
 }
 
-// 附件版本
+/** 附件版本（预留新旧版本切换） */
 export const ATTACHMENT_VERSION = {
   CURRENT: 'CURRENT',
   OLD: 'OLD'
 }
 
-// 考古勘探项目标准材料清单 - 按归档材料清单表
+/** 考古勘探归档材料标准清单（9类，按文物局要求） */
 export const MATERIAL_LIST = [
   {
     serialNo: 1,
@@ -76,18 +85,16 @@ export const MATERIAL_LIST = [
   }
 ]
 
-// 项目流程阶段（id为数字，对应后端process_phase 1-10）
+/**
+ * 项目流程阶段（@deprecated 已迁移至字典驱动体系，请使用 useDictionaryStore().projectPhases）
+ * 此处仅作为字典Store加载失败时的fallback默认值，以及模板中v-for循环使用
+ */
 export const PROJECT_PHASES = [
-  { id: 1, name: '合同待签订', icon: 'Document', description: '等待合同审核签订' },
-  { id: 2, name: '踏勘待进行', icon: 'Location', description: '等待现场踏勘' },
-  { id: 3, name: '踏勘已完成', icon: 'CircleCheck', description: '现场踏勘已完成' },
-  { id: 4, name: '进场待审批', icon: 'Clock', description: '等待进场审批' },
-  { id: 5, name: '勘探进行中', icon: 'Tools', description: '现场勘探作业中' },
-  { id: 6, name: '勘探已完成', icon: 'CircleCheck', description: '勘探作业已完成' },
-  { id: 7, name: '报告待审核', icon: 'DocumentCopy', description: '报告编制审核中' },
-  { id: 8, name: '报告已审批', icon: 'Stamp', description: '报告审批通过' },
-  { id: 9, name: '结款待完成', icon: 'Money', description: '等待项目回款' },
-  { id: 10, name: '已归档', icon: 'FolderChecked', description: '项目已归档完成' }
+  { id: 1, name: '合同签订', icon: 'Document', description: '合同签订阶段', color: '#2D5B99' },
+  { id: 2, name: '现场踏勘', icon: 'Location', description: '现场踏勘阶段', color: '#3A7D44' },
+  { id: 3, name: '进场勘探', icon: 'Tools', description: '进场勘探阶段', color: '#D97706' },
+  { id: 4, name: '报告审核', icon: 'DocumentCopy', description: '报告审核阶段', color: '#7C3AED' },
+  { id: 5, name: '结款归档', icon: 'FolderChecked', description: '结款归档阶段', color: '#059669' }
 ]
 
 // 支持的文件上传格式 - 限制为 PDF、doc、jpg
@@ -126,3 +133,70 @@ export const REGION_TYPES = [
   { id: 'CONSTRUCTION_CONTROL', name: '建设控制地带' },
   { id: 'OTHER', name: '其他区域' }
 ]
+
+// ===== 子状态推导（字典驱动体系的核心算法）=====
+
+/**
+ * 根据项目的大阶段 + 里程碑时间字段，推导出当前的精确子状态
+ *
+ * 【为什么需要这个函数】
+ * 数据库只存了大阶段（processPhase: 1-5），不存子状态。
+ * 但界面上需要显示更精细的状态，比如"进场勘探"下面的：
+ *   待审批 → 勘探中 → 勘探完工 → 项目验收
+ *
+ * 【推导逻辑】
+ * 不依赖数据库查询，纯粹根据"有没有填某个时间"来判断。
+ * 填了合同签订时间 → 已签订；没填 → 待签订。
+ * 填了归档时间 → 已归档；没填 → 待结款。
+ *
+ * 【子状态对照表】
+ *  1=待签订  2=已签订     (阶段1: 合同签订)
+ *  3=待踏勘  4=踏勘完成   (阶段2: 现场踏勘)
+ *  5=待审批  6=勘探中  7=勘探完工  8=项目验收  (阶段3: 进场勘探)
+ *  9=待审核  10=已审批    (阶段4: 报告审核)
+ * 11=待结款  12=已归档    (阶段5: 结款归档)
+ *
+ * @param {Object} project - 项目对象
+ * @returns {number} 子状态ID (1-12)
+ */
+export function deriveSubStatus(project) {
+  const phase = project.processPhase || 1
+  switch (phase) {
+    case 1: return project.contractSignTime ? 2 : 1     // 有签订时间=已签订
+    case 2: return project.surveyEndTime ? 4 : 3         // 有踏勘结束时间=踏勘完成
+    case 3:
+      if (project.projectAcceptanceTime) return 8         // 最高优先级：验收时间
+      if (project.projectCompletionTime) return 7         // 其次：完工时间
+      if (project.constructionStartTime) return 6         // 再次：开工时间
+      return 5                                             // 都没有：待审批
+    case 4: return project.approvalTime ? 10 : 9          // 有审批时间=已审批
+    case 5: return project.archiveTime ? 12 : 11          // 有归档时间=已归档
+    default: return 1
+  }
+}
+
+/**
+ * 获取阶段显示名称（@deprecated 推荐使用 useDictionaryStore().projectPhases）
+ * @param {number} processPhase - 阶段ID
+ * @returns {string} 阶段名称
+ */
+export function getPhaseName(processPhase) {
+  const phase = PROJECT_PHASES.find(p => p.id === processPhase)
+  return phase ? phase.name : `阶段${processPhase}`
+}
+
+/**
+ * 获取子状态显示名称（@deprecated 推荐使用 useDictionaryStore().getSubStatusName()）
+ * @param {number} subId - 子状态ID
+ * @returns {string} 子状态名称
+ */
+export function getSubStatusName(subId) {
+  const subStatusMap = {
+    1: '待签订', 2: '已签订',
+    3: '待踏勘', 4: '踏勘完成',
+    5: '待审批', 6: '勘探中', 7: '勘探完工', 8: '项目验收',
+    9: '待审核', 10: '已审批',
+    11: '待结款', 12: '已归档'
+  }
+  return subStatusMap[subId] || '未知'
+}

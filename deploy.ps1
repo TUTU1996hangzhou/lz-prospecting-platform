@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # 考古勘探项目管理平台 - 一键部署脚本
 # 使用方法：右键点击此脚本 -> "使用 PowerShell 运行"
 # ============================================================
@@ -105,47 +105,55 @@ if ($pm2Installed -match "pm2") {
 # ============================================================
 Write-Step 3 "设置项目目录"
 
-$projectDir = "C:\lz-prospecting\lz-prospecting-platform"
-
-# 创建目录
-if (!(Test-Path "C:\lz-prospecting")) {
-    New-Item -ItemType Directory -Path "C:\lz-prospecting" | Out-Null
-}
-
-# 复制项目文件（假设脚本和项目在同一目录）
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$sourceDir = Join-Path $scriptDir "lz-prospecting-platform"
 
-if (Test-Path $sourceDir) {
-    Write-Host "  正在复制项目文件..." -ForegroundColor Gray
-
-    # 如果目标目录存在，先备份数据
-    if (Test-Path $projectDir) {
-        $backupDir = "$projectDir-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-        Write-Warning "检测到已存在项目，正在备份到 $backupDir"
-        Rename-Item $projectDir $backupDir
-
-        # 备份数据库
-        $backupDb = Join-Path $backupDir "backend\src\data.db"
-        $hasBackupDb = Test-Path $backupDb
-    }
-
-    # 复制新文件
-    Copy-Item $sourceDir $projectDir -Recurse
-
-    # 如果有备份的数据库，恢复它
-    if ($hasBackupDb) {
-        Write-Host "  正在恢复数据库..." -ForegroundColor Gray
-        $targetDb = Join-Path $projectDir "backend\src\data.db"
-        Copy-Item $backupDb $targetDb -Force
-        Write-Success "数据库已恢复"
-    }
-
-    Write-Success "项目文件复制完成"
+# 判断脚本是否在项目目录内部（有 package.json）
+if (Test-Path "$scriptDir\package.json") {
+    # 脚本就在项目目录里，直接使用当前位置
+    $projectDir = $scriptDir
+    Write-Success "检测到脚本在项目目录内，直接使用: $projectDir"
 } else {
-    Write-Error "未找到项目文件，请确保 deploy.ps1 和 lz-prospecting-platform 文件夹在同一目录"
-    Read-Host "按 Enter 退出"
-    exit 1
+    # 脚本在外部，复制项目文件
+    $projectDir = "C:\lz-prospecting\lz-prospecting-platform"
+    $sourceDir = Join-Path $scriptDir "lz-prospecting-platform"
+
+    if (!(Test-Path "C:\lz-prospecting")) {
+        New-Item -ItemType Directory -Path "C:\lz-prospecting" | Out-Null
+    }
+
+    if (Test-Path $sourceDir) {
+        Write-Host "  正在复制项目文件..." -ForegroundColor Gray
+
+        # 如果目标目录存在，先备份
+        if (Test-Path $projectDir) {
+            # 先停止可能运行的服务
+            pm2 delete lz-backend 2>$null
+
+            $backupDir = "$projectDir-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            Write-Warning "检测到已存在项目，正在备份到 $backupDir"
+            Rename-Item $projectDir $backupDir
+
+            $backupDb = Join-Path $backupDir "backend\src\data.db"
+            $hasBackupDb = Test-Path $backupDb
+        }
+
+        Copy-Item $sourceDir $projectDir -Recurse
+
+        if ($hasBackupDb) {
+            Write-Host "  正在恢复数据库..." -ForegroundColor Gray
+            $targetDb = Join-Path $projectDir "backend\src\data.db"
+            Copy-Item $backupDb $targetDb -Force
+            Write-Success "数据库已恢复"
+        }
+
+        Write-Success "项目文件复制完成"
+    } else {
+        Write-Error "未找到项目文件: $sourceDir"
+        Write-Host "请确保 deploy.ps1 和 lz-prospecting-platform 文件夹在同一目录" -ForegroundColor Yellow
+        Write-Host "或将 deploy.ps1 放到 lz-prospecting-platform 目录内部运行" -ForegroundColor Yellow
+        Read-Host "按 Enter 退出"
+        exit 1
+    }
 }
 
 # ============================================================

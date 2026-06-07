@@ -1,3 +1,4 @@
+<!-- 项目列表 — 多维筛选 + 表格/网格双视图 + 批量操作 + 高级搜索 -->
 <script setup>
 import { ref, reactive, onMounted, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -11,6 +12,7 @@ import ProjectEventModal from '../../components/ProjectEventModal.vue'
 import ProjectImportModal from '../../components/ProjectImportModal.vue'
 import { getProjectList, getProjectStatistics, getUnitList, getEventTypes, getProjectTypes, deleteProject, batchDeleteProjects, batchArchiveProjects } from '../../api/project'
 import { archiveProject } from '../../api/archive'
+import { getDictionaryByType } from '../../api/dictionary'
 import { PROJECT_PHASES } from '../../constants/project'
 
 const router = useRouter()
@@ -490,7 +492,7 @@ const handleArchiveProject = async (row) => {
 const handleDeleteProject = async (row) => {
   try {
     await ElMessageBox.confirm(
-      `确定要删除项目"${row.name}"吗？删除后无法恢复`,
+      `确定要删除项目"${row.name || row.projectName}"吗？删除后将移至回收站，可在回收站恢复。`,
       '操作提示',
       {
         confirmButtonText: '确定',
@@ -537,7 +539,7 @@ const handleBatchDelete = async () => {
 
   try {
     await ElMessageBox.confirm(
-      `确定要删除选中的 ${count} 个项目吗？删除后无法恢复`,
+      `确定要删除选中的 ${count} 个项目吗？删除后将移至回收站。`,
       '批量删除确认',
       {
         confirmButtonText: '确定',
@@ -623,7 +625,7 @@ const handleBatchExport = () => {
     // 含逗号/引号/换行的用双引号包裹
     return /[,"\n]/.test(escaped) ? `"${escaped.replace(/"/g, '""')}"` : escaped
   }
-  const headers = ['项目名称', '项目类型', '委托单位', '负责人', '面积(m²)', '区域', '阶段', '状态']
+  const headers = ['项目名称', '项目类型', '负责人', '面积(m²)', '区域', '阶段', '状态']
   const rows = exportData.map(row => [row.name, row.type, row.entrustedUnit, row.teamLeader, row.area, row.region, row.processPhase, row.status].map(escCSV))
   const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
 
@@ -648,15 +650,15 @@ const showAdvancedSearch = ref(false)
 const advancedFilter = reactive({
   types: [],             // 项目类型（多选）
   phases: [],           // 所处阶段（多选）
-  entrustingUnit: '',    // 委托单位
   amountStart: null,      // 金额范围起始
   amountEnd: null,       // 金额范围结束
   signDateStart: null,    // 签订日期开始
   signDateEnd: null,     // 签订日期结束
   leader: '',           // 负责人
   location: '',         // 项目地点
-  statusMulti: []       // 项目状态（多选：进行中/已完成/已归档）
+  statusMulti: []       // 项目状态（从字典加载）
 })
+const projectStatusOptions = ref([])
 
 // 显示的高级搜索条件标签
 const activeFilters = computed(() => {
@@ -674,10 +676,6 @@ const activeFilters = computed(() => {
     if (phaseNames.length > 0) {
       tags.push({ key: 'phases', label: '所处阶段', value: advancedFilter.phases, display: phaseNames.join('、') })
     }
-  }
-
-  if (advancedFilter.entrustingUnit) {
-    tags.push({ key: 'entrustingUnit', label: '委托单位', value: advancedFilter.entrustingUnit, display: advancedFilter.entrustingUnit })
   }
 
   if (advancedFilter.amountStart || advancedFilter.amountEnd) {
@@ -767,12 +765,20 @@ const applyAdvancedSearch = () => {
 }
 
 // 组件初始化
+const fetchProjectStatus = async () => {
+  try {
+    const res = await getDictionaryByType('项目状态')
+    projectStatusOptions.value = (res.data || []).map(i => ({ label: i.label, value: i.value }))
+  } catch (e) {}
+}
+
 onMounted(async () => {
   loading.value = true
   try {
     await Promise.all([
       fetchProjectList(),
-      fetchDropdownOptions()
+      fetchDropdownOptions(),
+      fetchProjectStatus()
     ])
   } finally {
     loading.value = false
@@ -902,9 +908,6 @@ watch(() => route.path, async (newPath) => {
               <el-option v-for="phase in PROJECT_PHASES" :key="phase.id" :label="phase.name" :value="phase.id" />
             </el-select>
           </el-form-item>
-          <el-form-item label="委托单位">
-            <el-input v-model="advancedFilter.entrustingUnit" placeholder="请输入委托单位" clearable style="width: 150px;" />
-          </el-form-item>
           <el-form-item label="项目金额">
             <el-input-number v-model="advancedFilter.amountStart" :min="0" placeholder="起始" controls-position="right" style="width: 120px;" />
             <span class="range-separator">-</span>
@@ -923,9 +926,7 @@ watch(() => route.path, async (newPath) => {
           </el-form-item>
           <el-form-item label="项目状态">
             <el-select v-model="advancedFilter.statusMulti" multiple collapse-tags collapse-tags-tooltip clearable placeholder="请选择状态" style="width: 200px;">
-              <el-option label="进行中" value="normal" />
-              <el-option label="已完成" value="completed" />
-              <el-option label="已归档" value="archived" />
+              <el-option v-for="s in projectStatusOptions" :key="s.value" :label="s.label" :value="s.value" />
             </el-select>
           </el-form-item>
           <el-form-item>
@@ -999,13 +1000,14 @@ watch(() => route.path, async (newPath) => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 20px;
+  margin-bottom: 24px;
 
   .page-title {
-    font-size: 22px;
-    font-weight: 600;
-    color: #111827;
-    letter-spacing: -0.02em;
+    font-size: 24px;
+    font-weight: 800;
+    color: hsl(224 71% 4%);
+    letter-spacing: -0.03em;
+    line-height: 1.2;
   }
 
   .page-actions {
@@ -1015,27 +1017,33 @@ watch(() => route.path, async (newPath) => {
   }
 }
 
-// 批量操作工具栏
+// 批量操作工具栏 — 毛玻璃
 .batch-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: #ecf5ff;
-  border: 1px solid #b4d6fd;
-  border-radius: 8px;
-  padding: 12px 20px;
-  margin-bottom: 16px;
+  background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.08);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  border: 1px solid hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.15);
+  border-radius: 16px;
+  padding: 14px 24px;
+  margin-bottom: 20px;
+  box-shadow:
+    0 2px 8px hsl(0 0% 0% / 0.03),
+    inset 0 1px 0 0 hsl(0 0% 100% / 0.30);
 
   .batch-info {
     display: flex;
     align-items: center;
     gap: 8px;
-    color: #409eff;
+    color: hsl(var(--primary-h) var(--primary-s) calc(var(--primary-l) - 5%));
     font-size: 14px;
+    font-weight: 600;
 
     .selected-count {
-      font-weight: 600;
-      font-size: 16px;
+      font-weight: 800;
+      font-size: 17px;
     }
   }
 
@@ -1050,12 +1058,18 @@ watch(() => route.path, async (newPath) => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: #f5f7fa;
-  border-radius: 8px;
-  padding: 12px 20px;
-  margin-bottom: 16px;
+  background: hsl(0 0% 100% / 0.40);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  border: 1px solid hsl(0 0% 100% / 0.45);
+  border-radius: 16px;
+  padding: 14px 24px;
+  margin-bottom: 20px;
   flex-wrap: wrap;
   gap: 12px;
+  box-shadow:
+    0 2px 8px hsl(0 0% 0% / 0.03),
+    inset 0 1px 0 0 hsl(0 0% 100% / 0.30);
 
   .filter-tags {
     display: flex;
@@ -1063,19 +1077,26 @@ watch(() => route.path, async (newPath) => {
     gap: 8px;
 
     .filter-tag {
-      padding: 6px 12px;
+      padding: 6px 14px;
       font-size: 13px;
+      font-weight: 600;
+      border-radius: 10px;
     }
   }
 }
 
-// 高级搜索面板
+// 高级搜索面板 — 毛玻璃
 .advanced-search-panel {
-  background: #fff;
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
-  padding: 20px;
-  margin-bottom: 16px;
+  background: hsl(0 0% 100% / 0.50);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 1px solid hsl(0 0% 100% / 0.55);
+  border-radius: 20px;
+  padding: 24px;
+  margin-bottom: 20px;
+  box-shadow:
+    0 4px 16px hsl(0 0% 0% / 0.04),
+    inset 0 1px 0 0 hsl(0 0% 100% / 0.40);
 
   .advanced-form {
     display: flex;
@@ -1087,14 +1108,32 @@ watch(() => route.path, async (newPath) => {
     }
 
     :deep(.el-form-item__label) {
-      color: #6b7280;
-      font-weight: 500;
+      color: hsl(220 9% 55%);
+      font-weight: 600;
     }
 
     .range-separator {
       padding: 0 8px;
-      color: #9ca3af;
+      color: hsl(220 9% 72%);
     }
+  }
+}
+
+// 暗色模式
+:global(html.dark) {
+  .batch-toolbar {
+    background: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.10);
+    border-color: hsl(var(--primary-h) var(--primary-s) var(--primary-l) / 0.18);
+  }
+
+  .active-filters {
+    background: hsl(230 25% 14% / 0.50);
+    border-color: hsl(0 0% 100% / 0.06);
+  }
+
+  .advanced-search-panel {
+    background: hsl(230 25% 14% / 0.55);
+    border-color: hsl(0 0% 100% / 0.06);
   }
 }
 </style>
