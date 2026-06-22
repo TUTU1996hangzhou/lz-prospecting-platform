@@ -2050,6 +2050,43 @@ app.get('/api/attachments', (req, res) => {
   }
 })
 
+// 检查文件指纹是否已存在（必须在 /:id 之前注册，避免被 :id 捕获）
+app.get('/api/attachments/check-fingerprint', (req, res) => {
+  try {
+    const { fingerprint } = req.query
+    if (!fingerprint) {
+      return res.status(400).json({ code: 400, message: '请提供 fingerprint 参数' })
+    }
+    const stmt = db.prepare(
+      'SELECT a.id, a.file_name, a.file_size, a.project_id, a.upload_time, p.name as project_name FROM attachments a LEFT JOIN projects p ON a.project_id = p.id WHERE a.sha256_fingerprint = ? LIMIT 1'
+    )
+    stmt.bind([fingerprint])
+    if (stmt.step()) {
+      const dup = stmt.getAsObject()
+      stmt.free()
+      return res.json({
+        code: 200,
+        data: {
+          exists: true,
+          existingFile: {
+            id: dup.id,
+            fileName: dup.file_name,
+            fileSize: dup.file_size,
+            projectId: dup.project_id,
+            projectName: dup.project_name,
+            uploadTime: dup.upload_time
+          }
+        }
+      })
+    }
+    stmt.free()
+    res.json({ code: 200, data: { exists: false } })
+  } catch (error) {
+    console.error('检查指纹失败:', error)
+    res.status(500).json({ code: 500, message: '检查指纹失败' })
+  }
+})
+
 // 获取单个附件详情
 app.get('/api/attachments/:id', (req, res) => {
   try {
@@ -2151,43 +2188,6 @@ app.post('/api/attachments', upload.single('file'), (req, res) => {
   } catch (error) {
     console.error('上传附件失败:', error)
     res.status(500).json({ code: 500, message: '上传附件失败' })
-  }
-})
-
-// 检查文件指纹是否已存在（预检接口）
-app.get('/api/attachments/check-fingerprint', (req, res) => {
-  try {
-    const { fingerprint } = req.query
-    if (!fingerprint) {
-      return res.status(400).json({ code: 400, message: '请提供 fingerprint 参数' })
-    }
-    const stmt = db.prepare(
-      'SELECT a.id, a.file_name, a.file_size, a.project_id, a.upload_time, p.name as project_name FROM attachments a LEFT JOIN projects p ON a.project_id = p.id WHERE a.sha256_fingerprint = ? LIMIT 1'
-    )
-    stmt.bind([fingerprint])
-    if (stmt.step()) {
-      const dup = stmt.getAsObject()
-      stmt.free()
-      return res.json({
-        code: 200,
-        data: {
-          exists: true,
-          existingFile: {
-            id: dup.id,
-            fileName: dup.file_name,
-            fileSize: dup.file_size,
-            projectId: dup.project_id,
-            projectName: dup.project_name,
-            uploadTime: dup.upload_time
-          }
-        }
-      })
-    }
-    stmt.free()
-    res.json({ code: 200, data: { exists: false } })
-  } catch (error) {
-    console.error('检查指纹失败:', error)
-    res.status(500).json({ code: 500, message: '检查指纹失败' })
   }
 })
 
