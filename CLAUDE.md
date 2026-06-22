@@ -10,6 +10,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **部署环境**：阿里云 ECS Windows Server 2022，IIS + PM2，公网 IP 47.96.156.226
 - **同级项目**：`../lz-prospecting-desktop/` — Electron 桌面版，U盘便携运行，sql.js 本地数据库
 
+## Git 分支策略（2026-06-22 整并）
+
+```
+main — 稳定可部署版（服务器运行此分支）
+  └── dev — 开发版（日常开发在此分支）
+```
+
+**工作流**：
+1. 日常开发在 `dev` 分支 → 本地验证通过
+2. 准备部署时：`git checkout main && git merge dev && git push origin main`
+3. 服务器端：`git pull origin main && pm2 restart lz-prospecting`
+
+**分支差异**：`dev` 比 `main` 多了字典驱动重构、台账系统、数据交换、Electron 支持、安全中间件。`main` 分支保留完整部署基础设施（deploy脚本/server.js/archiver等）。
+
+**注意**：
+- 不要直接在 `main` 上开发
+- 数据库文件（`*.db`）不入库，已在 `.gitignore` 排除
+- Electron 缓存（`.electron-cache/`）不入库
+- 旧的 `考古勘探 - 在线部署/lz-prospecting-platform/` 已归档备份，不再使用
+
 ## 开发命令
 
 ```bash
