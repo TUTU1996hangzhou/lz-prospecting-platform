@@ -225,6 +225,28 @@ if (fs.existsSync(FRONTEND_DIST)) {
   app.get('/', (req, res) => res.json({ message: '考古勘探项目管理平台后端API', version: '1.0.0' }))
 }
 
+/**
+ * 计算文件指纹 — SHA256(前64KB) + 文件大小
+ * 与 file-tagger 使用相同的指纹算法，实现跨系统文件去重
+ * 指纹相同 = 文件内容相同，可用于跨项目识别重复附件
+ */
+function computeFingerprint(filePath) {
+  try {
+    const stat = fs.statSync(filePath)
+    if (stat.isDirectory()) return null
+    const fd = fs.openSync(filePath, 'r')
+    const buf = Buffer.alloc(65536)
+    const bytesRead = fs.readSync(fd, buf, 0, 65536, 0)
+    fs.closeSync(fd)
+    const hash = crypto.createHash('sha256')
+    hash.update(buf.slice(0, bytesRead))
+    hash.update(String(stat.size))
+    return hash.digest('hex')
+  } catch {
+    return null
+  }
+}
+
 const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.jpg', '.jpeg']
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -535,7 +557,8 @@ async function initDatabase() {
   const attachmentColumns = [
     { name: 'md5_hash', sql: 'ALTER TABLE attachments ADD COLUMN md5_hash TEXT' },
     { name: 'original_size', sql: 'ALTER TABLE attachments ADD COLUMN original_size INTEGER' },
-    { name: 'integrity_verified', sql: 'ALTER TABLE attachments ADD COLUMN integrity_verified INTEGER DEFAULT 0' }
+    { name: 'integrity_verified', sql: 'ALTER TABLE attachments ADD COLUMN integrity_verified INTEGER DEFAULT 0' },
+    { name: 'sha256_fingerprint', sql: 'ALTER TABLE attachments ADD COLUMN sha256_fingerprint TEXT' }
   ]
   attachmentColumns.forEach(col => {
     try {
@@ -552,6 +575,13 @@ async function initDatabase() {
       // 列已存在，忽略
     }
   })
+
+  // 附件指纹索引（加速去重查询）
+  try {
+    db.run('CREATE INDEX IF NOT EXISTS idx_attachments_fingerprint ON attachments(sha256_fingerprint)')
+  } catch (e) {
+    // 索引已存在，忽略
+  }
 
   // 增加通讯录类型字段
   try {
@@ -2053,7 +2083,7 @@ app.get('/api/attachments/:id', (req, res) => {
   }
 })
 
-// 上传附件
+// 上传附件（含指纹去重）
 app.post('/api/attachments', upload.single('file'), (req, res) => {
   try {
     if (!req.file) {
@@ -2064,13 +2094,46 @@ app.post('/api/attachments', upload.single('file'), (req, res) => {
     const { project_id, material_type_id, version } = req.body
     const file = req.file
 
-    // 计算文件哈希
-    const fileBuffer = fs.readFileSync(file.path)
-    const hash = crypto.createHash('sha256').update(fileBuffer).digest('hex')
+    // 计算文件指纹（仅读前64KB，与 file-tagger 同算法）
+    const fingerprint = computeFingerprint(file.path)
 
-    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, original_size, integrity_verified, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-      [id, project_id, material_type_id, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', hash, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
+    // 指纹去重检查
+    if (fingerprint) {
+      const dupStmt = db.prepare(
+        'SELECT a.id, a.file_name, a.file_size, a.project_id, a.upload_time, p.name as project_name FROM attachments a LEFT JOIN projects p ON a.project_id = p.id WHERE a.sha256_fingerprint = ? LIMIT 1'
+      )
+      dupStmt.bind([fingerprint])
+      if (dupStmt.step()) {
+        const dup = dupStmt.getAsObject()
+        dupStmt.free()
+        // 删除刚上传的重复文件
+        if (fs.existsSync(file.path)) fs.unlinkSync(file.path)
+        return res.json({
+          code: 200,
+          message: '检测到重复文件',
+          data: {
+            duplicate: true,
+            fingerprint: fingerprint,
+            existingFile: {
+              id: dup.id,
+              fileName: dup.file_name,
+              fileSize: dup.file_size,
+              projectId: dup.project_id,
+              projectName: dup.project_name,
+              uploadTime: dup.upload_time
+            }
+          }
+        })
+      }
+      dupStmt.free()
+    }
+
+    // 计算 MD5 哈希（全文件，用于完整性校验）
+    const md5Hash = crypto.createHash('md5').update(fs.readFileSync(file.path)).digest('hex')
+
+    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, sha256_fingerprint, original_size, integrity_verified, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      [id, project_id, material_type_id, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', md5Hash, fingerprint, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
 
     saveDatabase()
     res.json({
@@ -2081,12 +2144,50 @@ app.post('/api/attachments', upload.single('file'), (req, res) => {
         fileName: file.originalname,
         fileSize: file.size,
         filePath: file.path,
+        fingerprint: fingerprint,
         downloadUrl: `/uploads/${file.filename}`
       }
     })
   } catch (error) {
     console.error('上传附件失败:', error)
     res.status(500).json({ code: 500, message: '上传附件失败' })
+  }
+})
+
+// 检查文件指纹是否已存在（预检接口）
+app.get('/api/attachments/check-fingerprint', (req, res) => {
+  try {
+    const { fingerprint } = req.query
+    if (!fingerprint) {
+      return res.status(400).json({ code: 400, message: '请提供 fingerprint 参数' })
+    }
+    const stmt = db.prepare(
+      'SELECT a.id, a.file_name, a.file_size, a.project_id, a.upload_time, p.name as project_name FROM attachments a LEFT JOIN projects p ON a.project_id = p.id WHERE a.sha256_fingerprint = ? LIMIT 1'
+    )
+    stmt.bind([fingerprint])
+    if (stmt.step()) {
+      const dup = stmt.getAsObject()
+      stmt.free()
+      return res.json({
+        code: 200,
+        data: {
+          exists: true,
+          existingFile: {
+            id: dup.id,
+            fileName: dup.file_name,
+            fileSize: dup.file_size,
+            projectId: dup.project_id,
+            projectName: dup.project_name,
+            uploadTime: dup.upload_time
+          }
+        }
+      })
+    }
+    stmt.free()
+    res.json({ code: 200, data: { exists: false } })
+  } catch (error) {
+    console.error('检查指纹失败:', error)
+    res.status(500).json({ code: 500, message: '检查指纹失败' })
   }
 })
 
@@ -2277,19 +2378,51 @@ app.post('/api/projects/:projectId/attachments', upload.single('file'), (req, re
     const { materialTypeId, version } = req.body
     const file = req.file
 
-    // 计算文件MD5
-    const fileBuffer = fs.readFileSync(file.path)
-    const md5Hash = crypto.createHash('md5').update(fileBuffer).digest('hex')
+    // 计算文件指纹（仅读前64KB，与 file-tagger 同算法）
+    const fingerprint = computeFingerprint(file.path)
 
-    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, original_size, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, projectId, materialTypeId, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', md5Hash, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
+    // 指纹去重检查
+    if (fingerprint) {
+      const dupStmt = db.prepare(
+        'SELECT a.id, a.file_name, a.file_size, a.project_id, a.upload_time, p.name as project_name FROM attachments a LEFT JOIN projects p ON a.project_id = p.id WHERE a.sha256_fingerprint = ? LIMIT 1'
+      )
+      dupStmt.bind([fingerprint])
+      if (dupStmt.step()) {
+        const dup = dupStmt.getAsObject()
+        dupStmt.free()
+        if (fs.existsSync(file.path)) fs.unlinkSync(file.path)
+        return res.json({
+          code: 200,
+          message: '检测到重复文件',
+          data: {
+            duplicate: true,
+            fingerprint: fingerprint,
+            existingFile: {
+              id: dup.id,
+              fileName: dup.file_name,
+              fileSize: dup.file_size,
+              projectId: dup.project_id,
+              projectName: dup.project_name,
+              uploadTime: dup.upload_time
+            }
+          }
+        })
+      }
+      dupStmt.free()
+    }
+
+    // 计算 MD5 哈希（全文件，用于完整性校验）
+    const md5Hash = crypto.createHash('md5').update(fs.readFileSync(file.path)).digest('hex')
+
+    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, sha256_fingerprint, original_size, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, projectId, materialTypeId, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', md5Hash, fingerprint, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
 
     saveDatabase()
     res.json({
       code: 200,
       message: '上传成功',
-      data: { fileId: id, fileName: file.originalname, fileSize: file.size, downloadUrl: `/uploads/${file.filename}`, md5Hash: md5Hash }
+      data: { fileId: id, fileName: file.originalname, fileSize: file.size, downloadUrl: `/uploads/${file.filename}`, fingerprint: fingerprint, md5Hash: md5Hash }
     })
   } catch (error) {
     console.error('Upload error:', error)
