@@ -39,3 +39,6 @@ backend/src/data.db
 *.tar
 *.tar.gz
 .workbuddy
+.electron-cache/
+release/
+data/

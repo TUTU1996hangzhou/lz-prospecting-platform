@@ -86,6 +86,23 @@ const menuList = computed(() => {
       ]
     },
     {
+      title: '数据交换',
+      icon: 'Upload',
+      children: [
+        { path: '/data-exchange', name: 'DataExchange', title: '导入导出', icon: 'Upload' }
+      ]
+    },
+    {
+      title: '电子台账',
+      icon: 'Notebook',
+      children: [
+        { path: '/ledger/archive', name: 'ArchiveLedger', title: '归档材料台账', icon: 'FolderChecked' },
+        { path: '/ledger/process', name: 'ProcessLedger', title: '流程节点台账', icon: 'Timer' },
+        { path: '/ledger/finance', name: 'FinanceLedger', title: '财务收支台账', icon: 'Money' },
+        { path: '/ledger/exploration', name: 'ExplorationLedger', title: '勘探数据台账', icon: 'Reading' }
+      ]
+    },
+    {
       title: '系统设置',
       icon: 'Setting',
       children: [
