@@ -9,6 +9,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **主要用户**：良渚古城资产管理公司内部员工
 - **部署环境**：阿里云 ECS Windows Server 2022，IIS + PM2，公网 IP 47.96.156.226
 
+## Git 分支策略
+
+```
+main — 稳定可部署版（服务器运行此分支，你当前在此）
+  └── dev — 开发版（含字典驱动重构、台账系统、数据交换、Electron支持等新功能）
+```
+
+**注意**：`main` 分支的代码是 10 阶段硬编码版本。`dev` 分支已重构为字典驱动体系。日常开发请切换到 `dev` 分支。
+
 ## 开发命令
 
 ```bash
