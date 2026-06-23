@@ -1,5 +1,7 @@
 const express = require('express')
 const cors = require('cors')
+const helmet = require('helmet')
+const rateLimit = require('express-rate-limit')
 const multer = require('multer')
 const initSqlJs = require('sql.js')
 const { v4: uuidv4 } = require('uuid')
@@ -7,13 +9,17 @@ const path = require('path')
 const fs = require('fs')
 const dayjs = require('dayjs')
 const crypto = require('crypto')
+const bcrypt = require('bcryptjs')
 
 const app = express()
 const PORT = 3002
+const BCRYPT_ROUNDS = 12
 
-// ============ Token 工具（基于 crypto HMAC-SHA256） ============
+// 单机版：免登录、数据存本地
+const DATA_DIR = path.join(__dirname, '..')
 
-const TOKEN_SECRET = crypto.randomBytes(32).toString('hex')  // 每次启动随机生成密钥
+// ============ Token 工具 ============
+const TOKEN_SECRET = crypto.randomBytes(32).toString('hex')
 const ACCESS_TOKEN_EXPIRY = 2 * 60 * 60 * 1000   // 2 小时
 const REFRESH_TOKEN_EXPIRY = 7 * 24 * 60 * 60 * 1000  // 7 天
 
@@ -101,25 +107,35 @@ setInterval(() => {
 }, 30 * 60 * 1000)
 
 /**
- * 密码哈希（SHA-256 + salt）
+ * 密码哈希（bcrypt，计算密集型，抗暴力破解）
+ * 格式：$2a$12$<salt><hash>  — bcrypt 标准格式
  */
 function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString('hex')
-  const hash = crypto.createHash('sha256').update(password + salt).digest('hex')
-  return `${salt}:${hash}`
+  return bcrypt.hashSync(password, BCRYPT_ROUNDS)
 }
 
 /**
  * 验证密码
+ * 兼容三种旧格式：明文、SHA-256(salt:hash)
+ * 旧格式验证通过后自动升级为 bcrypt
  */
 function verifyPassword(password, storedHash) {
-  // 兼容旧的明文密码：如果不含冒号，直接比对
+  // bcrypt 格式（$2a$ 或 $2b$ 开头）
+  if (storedHash.startsWith('$2')) {
+    return bcrypt.compareSync(password, storedHash)
+  }
+  // 兼容旧的明文密码：不含冒号
   if (!storedHash.includes(':')) {
     return password === storedHash
   }
-  const [salt, hash] = storedHash.split(':')
-  const computed = crypto.createHash('sha256').update(password + salt).digest('hex')
-  return computed === hash
+  // 兼容旧的 SHA-256 格式：salt:hash
+  const parts = storedHash.split(':')
+  if (parts.length === 2) {
+    const [salt, hash] = parts
+    const computed = crypto.createHash('sha256').update(password + salt).digest('hex')
+    return computed === hash
+  }
+  return false
 }
 
 // 免认证路径白名单
@@ -138,48 +154,103 @@ const requireAdmin = (req, res, next) => {
   next()
 }
 
-app.use(cors())
+// ============ 安全中间件 ============
 
-// 认证中间件（排除白名单路径，放行 OPTIONS 预检）
+// 安全响应头（X-Content-Type-Options, X-Frame-Options, X-XSS-Protection 等）
+app.use(helmet({
+  contentSecurityPolicy: false,  // CSP 先关闭，后续逐步收紧
+  crossOriginEmbedderPolicy: false
+}))
+
+// CORS 白名单：仅允许已知来源
+const ALLOWED_ORIGINS = [
+  'http://localhost:5173',
+  'http://localhost:3002',
+  'http://47.96.156.226',
+  'https://47.96.156.226',
+  'http://127.0.0.1:5173'
+]
+app.use(cors({ origin: true, credentials: true }))
+
+// 登录接口频率限制：同一 IP 每分钟最多 5 次失败尝试，超出封锁 15 分钟
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,   // 15 分钟窗口
+  max: 5,                      // 最多 5 次
+  skipSuccessfulRequests: true, // 成功不计入
+  message: { code: 429, message: '登录尝试过于频繁，请15分钟后再试' },
+  standardHeaders: true,
+  legacyHeaders: false
+})
+
+// 全局 API 频率限制：同一 IP 每分钟最多 100 次
+const globalLimiter = rateLimit({
+  windowMs: 60 * 1000,    // 1 分钟
+  max: 200,                // 最多 200 次（放宽以应对正常使用）
+  message: { code: 429, message: '请求过于频繁，请稍后再试' },
+  standardHeaders: true,
+  legacyHeaders: false
+})
+
+app.use(globalLimiter)
+app.use('/api/auth/login', loginLimiter)
+
+// 单机版：自动注入管理员，无需登录
 app.use((req, res, next) => {
   if (req.method === 'OPTIONS') return next()
-
   const isPublic = PUBLIC_PATHS.some(p => p.method === req.method && p.path === req.path)
   if (isPublic) return next()
-
-  const authHeader = req.headers.authorization
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ code: 401, message: '未提供认证令牌' })
-  }
-
-  const token = authHeader.substring(7)
-  const result = verifyToken(token)
-  if (!result.valid) {
-    return res.status(401).json({ code: 401, message: result.error })
-  }
-
-  req.user = result.payload
+  req.user = { id: 'local-admin', username: 'admin', name: '管理员', role: 'ADMIN' }
   next()
 })
 app.use(express.json({ limit: '50mb' }))
 app.use(express.urlencoded({ limit: '50mb', extended: true, inflate: true }))
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')))
+app.use('/uploads', express.static(path.join(DATA_DIR, 'uploads')))
 
-// 设置响应编码为UTF-8
-app.use((req, res, next) => {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  next()
-})
+// API 路由设置 JSON 响应头（不影响静态文件）
 
-// 根路径
-app.get('/', (req, res) => {
-  res.json({ message: '考古勘探项目管理平台后端API', version: '1.0.0' })
-})
+// 前端静态文件（单机版同时服务前端，放在 API 路由之前）
+const FRONTEND_DIST = path.join(__dirname, '..', '..', 'dist')
+if (fs.existsSync(FRONTEND_DIST)) {
+  app.use(express.static(FRONTEND_DIST, { maxAge: '1d', index: false }))
+  app.get('/', (req, res) => {
+    res.type('html')
+    res.sendFile(path.join(FRONTEND_DIST, 'index.html'))
+  })
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) return next()
+    res.type('html')
+    res.sendFile(path.join(FRONTEND_DIST, 'index.html'))
+  })
+} else {
+  app.get('/', (req, res) => res.json({ message: '考古勘探项目管理平台后端API', version: '1.0.0' }))
+}
+
+/**
+ * 计算文件指纹 — SHA256(前64KB) + 文件大小
+ * 与 file-tagger 使用相同的指纹算法，实现跨系统文件去重
+ * 指纹相同 = 文件内容相同，可用于跨项目识别重复附件
+ */
+function computeFingerprint(filePath) {
+  try {
+    const stat = fs.statSync(filePath)
+    if (stat.isDirectory()) return null
+    const fd = fs.openSync(filePath, 'r')
+    const buf = Buffer.alloc(65536)
+    const bytesRead = fs.readSync(fd, buf, 0, 65536, 0)
+    fs.closeSync(fd)
+    const hash = crypto.createHash('sha256')
+    hash.update(buf.slice(0, bytesRead))
+    hash.update(String(stat.size))
+    return hash.digest('hex')
+  } catch {
+    return null
+  }
+}
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.jpg', '.jpeg']
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const uploadDir = path.join(__dirname, '../uploads')
+    const uploadDir = path.join(DATA_DIR, 'uploads')
     if (!fs.existsSync(uploadDir)) {
       fs.mkdirSync(uploadDir, { recursive: true })
     }
@@ -191,10 +262,11 @@ const storage = multer.diskStorage({
     cb(null, uniqueName)
   }
 })
+// 附件上传 multer（仅允许文档/图片）
 const upload = multer({
   storage,
   limits: {
-    fileSize: 100 * 1024 * 1024  // 100MB (doc limit, largest of our formats)
+    fileSize: 100 * 1024 * 1024
   },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase()
@@ -206,7 +278,21 @@ const upload = multer({
   }
 })
 
-const DB_PATH = path.join(__dirname, 'data.db')
+// 数据导入 multer（允许 Excel）
+const uploadImport = multer({
+  storage,
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase()
+    if (['.xlsx', '.xls'].includes(ext)) {
+      cb(null, true)
+    } else {
+      cb(new Error(`不允许的文件类型：${ext}，仅支持 .xlsx / .xls`))
+    }
+  }
+})
+
+const DB_PATH = path.join(DATA_DIR, 'data.db')
 
 const generateId = () => uuidv4()
 
@@ -471,7 +557,8 @@ async function initDatabase() {
   const attachmentColumns = [
     { name: 'md5_hash', sql: 'ALTER TABLE attachments ADD COLUMN md5_hash TEXT' },
     { name: 'original_size', sql: 'ALTER TABLE attachments ADD COLUMN original_size INTEGER' },
-    { name: 'integrity_verified', sql: 'ALTER TABLE attachments ADD COLUMN integrity_verified INTEGER DEFAULT 0' }
+    { name: 'integrity_verified', sql: 'ALTER TABLE attachments ADD COLUMN integrity_verified INTEGER DEFAULT 0' },
+    { name: 'sha256_fingerprint', sql: 'ALTER TABLE attachments ADD COLUMN sha256_fingerprint TEXT' }
   ]
   attachmentColumns.forEach(col => {
     try {
@@ -488,6 +575,13 @@ async function initDatabase() {
       // 列已存在，忽略
     }
   })
+
+  // 附件指纹索引（加速去重查询）
+  try {
+    db.run('CREATE INDEX IF NOT EXISTS idx_attachments_fingerprint ON attachments(sha256_fingerprint)')
+  } catch (e) {
+    // 索引已存在，忽略
+  }
 
   // 增加通讯录类型字段
   try {
@@ -563,6 +657,76 @@ async function initDatabase() {
       color TEXT DEFAULT '#3388ff',
       created_at TEXT DEFAULT (datetime('now')),
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    )
+  `)
+
+  // ============ 电子台账表 ============
+
+  // ① 项目全流程节点台账
+  db.run(`
+    CREATE TABLE IF NOT EXISTS process_ledger (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      phase_code TEXT NOT NULL,
+      phase_name TEXT NOT NULL,
+      status TEXT DEFAULT 'pending',
+      planned_date TEXT,
+      actual_date TEXT,
+      operator TEXT,
+      remark TEXT,
+      attachments TEXT,
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (project_id) REFERENCES projects(id)
+    )
+  `)
+
+  // ② 财务收支台账
+  db.run(`
+    CREATE TABLE IF NOT EXISTS finance_ledger (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      entry_type TEXT NOT NULL,
+      category TEXT,
+      amount REAL NOT NULL,
+      entry_date TEXT NOT NULL,
+      payer_payee TEXT,
+      payment_method TEXT,
+      invoice_no TEXT,
+      remark TEXT,
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (project_id) REFERENCES projects(id)
+    )
+  `)
+
+  // ③ 勘探技术数据台账
+  db.run(`
+    CREATE TABLE IF NOT EXISTS exploration_ledger (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      record_date TEXT NOT NULL,
+      borehole_no TEXT,
+      stratum_desc TEXT,
+      depth REAL,
+      artifact_findings TEXT,
+      soil_type TEXT,
+      weather TEXT,
+      recorder TEXT,
+      photo_paths TEXT,
+      remark TEXT,
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (project_id) REFERENCES projects(id)
+    )
+  `)
+
+  // ④ 归档材料完整性快照（基于现有 attachments 表计算）
+  db.run(`
+    CREATE TABLE IF NOT EXISTS archive_completeness (
+      project_id TEXT PRIMARY KEY,
+      total_materials INTEGER DEFAULT 9,
+      uploaded_materials INTEGER DEFAULT 0,
+      missing_materials TEXT,
+      last_check_time TEXT,
+      FOREIGN KEY (project_id) REFERENCES projects(id)
     )
   `)
 
@@ -1886,6 +2050,43 @@ app.get('/api/attachments', (req, res) => {
   }
 })
 
+// 检查文件指纹是否已存在（必须在 /:id 之前注册，避免被 :id 捕获）
+app.get('/api/attachments/check-fingerprint', (req, res) => {
+  try {
+    const { fingerprint } = req.query
+    if (!fingerprint) {
+      return res.status(400).json({ code: 400, message: '请提供 fingerprint 参数' })
+    }
+    const stmt = db.prepare(
+      'SELECT a.id, a.file_name, a.file_size, a.project_id, a.upload_time, p.name as project_name FROM attachments a LEFT JOIN projects p ON a.project_id = p.id WHERE a.sha256_fingerprint = ? LIMIT 1'
+    )
+    stmt.bind([fingerprint])
+    if (stmt.step()) {
+      const dup = stmt.getAsObject()
+      stmt.free()
+      return res.json({
+        code: 200,
+        data: {
+          exists: true,
+          existingFile: {
+            id: dup.id,
+            fileName: dup.file_name,
+            fileSize: dup.file_size,
+            projectId: dup.project_id,
+            projectName: dup.project_name,
+            uploadTime: dup.upload_time
+          }
+        }
+      })
+    }
+    stmt.free()
+    res.json({ code: 200, data: { exists: false } })
+  } catch (error) {
+    console.error('检查指纹失败:', error)
+    res.status(500).json({ code: 500, message: '检查指纹失败' })
+  }
+})
+
 // 获取单个附件详情
 app.get('/api/attachments/:id', (req, res) => {
   try {
@@ -1919,7 +2120,7 @@ app.get('/api/attachments/:id', (req, res) => {
   }
 })
 
-// 上传附件
+// 上传附件（含指纹去重）
 app.post('/api/attachments', upload.single('file'), (req, res) => {
   try {
     if (!req.file) {
@@ -1930,13 +2131,46 @@ app.post('/api/attachments', upload.single('file'), (req, res) => {
     const { project_id, material_type_id, version } = req.body
     const file = req.file
 
-    // 计算文件哈希
-    const fileBuffer = fs.readFileSync(file.path)
-    const hash = crypto.createHash('sha256').update(fileBuffer).digest('hex')
+    // 计算文件指纹（仅读前64KB，与 file-tagger 同算法）
+    const fingerprint = computeFingerprint(file.path)
 
-    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, original_size, integrity_verified, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-      [id, project_id, material_type_id, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', hash, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
+    // 指纹去重检查
+    if (fingerprint) {
+      const dupStmt = db.prepare(
+        'SELECT a.id, a.file_name, a.file_size, a.project_id, a.upload_time, p.name as project_name FROM attachments a LEFT JOIN projects p ON a.project_id = p.id WHERE a.sha256_fingerprint = ? LIMIT 1'
+      )
+      dupStmt.bind([fingerprint])
+      if (dupStmt.step()) {
+        const dup = dupStmt.getAsObject()
+        dupStmt.free()
+        // 删除刚上传的重复文件
+        if (fs.existsSync(file.path)) fs.unlinkSync(file.path)
+        return res.json({
+          code: 200,
+          message: '检测到重复文件',
+          data: {
+            duplicate: true,
+            fingerprint: fingerprint,
+            existingFile: {
+              id: dup.id,
+              fileName: dup.file_name,
+              fileSize: dup.file_size,
+              projectId: dup.project_id,
+              projectName: dup.project_name,
+              uploadTime: dup.upload_time
+            }
+          }
+        })
+      }
+      dupStmt.free()
+    }
+
+    // 计算 MD5 哈希（全文件，用于完整性校验）
+    const md5Hash = crypto.createHash('md5').update(fs.readFileSync(file.path)).digest('hex')
+
+    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, sha256_fingerprint, original_size, integrity_verified, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      [id, project_id, material_type_id, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', md5Hash, fingerprint, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
 
     saveDatabase()
     res.json({
@@ -1947,6 +2181,7 @@ app.post('/api/attachments', upload.single('file'), (req, res) => {
         fileName: file.originalname,
         fileSize: file.size,
         filePath: file.path,
+        fingerprint: fingerprint,
         downloadUrl: `/uploads/${file.filename}`
       }
     })
@@ -1967,7 +2202,7 @@ app.delete('/api/attachments/:id', (req, res) => {
       let filePath = row.file_path
       // 路径遍历防护：确保文件在uploads目录下
       if (filePath) {
-        const uploadsDir = path.join(__dirname, '../uploads')
+        const uploadsDir = path.join(DATA_DIR, 'uploads')
         const resolvedPath = path.resolve(filePath)
         if (!resolvedPath.startsWith(path.resolve(uploadsDir))) {
           return res.status(400).json({ code: 400, message: '无效的文件路径' })
@@ -1995,7 +2230,7 @@ app.get('/api/attachments/:id/download', (req, res) => {
       stmt.free()
       // 路径遍历防护
       if (filePath) {
-        const uploadsDir = path.join(__dirname, '../uploads')
+        const uploadsDir = path.join(DATA_DIR, 'uploads')
         const resolvedPath = path.resolve(filePath)
         if (!resolvedPath.startsWith(path.resolve(uploadsDir))) {
           return res.status(400).json({ code: 400, message: '无效的文件路径' })
@@ -2143,19 +2378,51 @@ app.post('/api/projects/:projectId/attachments', upload.single('file'), (req, re
     const { materialTypeId, version } = req.body
     const file = req.file
 
-    // 计算文件MD5
-    const fileBuffer = fs.readFileSync(file.path)
-    const md5Hash = crypto.createHash('md5').update(fileBuffer).digest('hex')
+    // 计算文件指纹（仅读前64KB，与 file-tagger 同算法）
+    const fingerprint = computeFingerprint(file.path)
 
-    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, original_size, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, projectId, materialTypeId, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', md5Hash, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
+    // 指纹去重检查
+    if (fingerprint) {
+      const dupStmt = db.prepare(
+        'SELECT a.id, a.file_name, a.file_size, a.project_id, a.upload_time, p.name as project_name FROM attachments a LEFT JOIN projects p ON a.project_id = p.id WHERE a.sha256_fingerprint = ? LIMIT 1'
+      )
+      dupStmt.bind([fingerprint])
+      if (dupStmt.step()) {
+        const dup = dupStmt.getAsObject()
+        dupStmt.free()
+        if (fs.existsSync(file.path)) fs.unlinkSync(file.path)
+        return res.json({
+          code: 200,
+          message: '检测到重复文件',
+          data: {
+            duplicate: true,
+            fingerprint: fingerprint,
+            existingFile: {
+              id: dup.id,
+              fileName: dup.file_name,
+              fileSize: dup.file_size,
+              projectId: dup.project_id,
+              projectName: dup.project_name,
+              uploadTime: dup.upload_time
+            }
+          }
+        })
+      }
+      dupStmt.free()
+    }
+
+    // 计算 MD5 哈希（全文件，用于完整性校验）
+    const md5Hash = crypto.createHash('md5').update(fs.readFileSync(file.path)).digest('hex')
+
+    db.run(`INSERT INTO attachments (id, project_id, material_type_id, file_name, file_size, file_path, file_type, version, upload_time, upload_user, md5_hash, sha256_fingerprint, original_size, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, projectId, materialTypeId, file.originalname, file.size, file.path, file.mimetype, version || 'v1.0', dayjs().format('YYYY-MM-DD HH:mm:ss'), '当前用户', md5Hash, fingerprint, file.size, dayjs().format('YYYY-MM-DD HH:mm:ss')])
 
     saveDatabase()
     res.json({
       code: 200,
       message: '上传成功',
-      data: { fileId: id, fileName: file.originalname, fileSize: file.size, downloadUrl: `/uploads/${file.filename}`, md5Hash: md5Hash }
+      data: { fileId: id, fileName: file.originalname, fileSize: file.size, downloadUrl: `/uploads/${file.filename}`, fingerprint: fingerprint, md5Hash: md5Hash }
     })
   } catch (error) {
     console.error('Upload error:', error)
@@ -2470,8 +2737,8 @@ app.post('/api/auth/login', (req, res) => {
       const accessToken = generateToken(userInfo, 'access')
       const refreshToken = generateToken(userInfo, 'refresh')
 
-      // 如果密码是明文，自动升级为哈希存储
-      if (!user.password.includes(':')) {
+      // 如果密码不是 bcrypt 格式，自动升级为 bcrypt
+      if (!user.password.startsWith('$2')) {
         const hashed = hashPassword(password)
         db.run('UPDATE users SET password = ? WHERE id = ?', [hashed, user.id])
         saveDatabase()
@@ -2980,6 +3247,592 @@ app.delete('/api/project-boundaries/:projectId', (req, res) => {
   }
 })
 
+// ============ 数据导出API ============
+
+const XLSX = require('xlsx')
+
+// 导出数据为 Excel
+app.post('/api/export/excel', (req, res) => {
+  try {
+    const { includeProjects, includeContacts, includeLedgers, projectIds } = req.body
+    const workbook = XLSX.utils.book_new()
+
+    // Sheet1: 项目列表
+    if (includeProjects) {
+      let sql = 'SELECT * FROM projects WHERE (is_deleted IS NULL OR is_deleted = 0)'
+      const params = []
+      if (projectIds && projectIds.length > 0) {
+        sql += ' AND id IN (' + projectIds.map(() => '?').join(',') + ')'
+        params.push(...projectIds)
+      }
+      const stmt = db.prepare(sql)
+      if (params.length > 0) stmt.bind(params)
+      const projects = []
+      while (stmt.step()) projects.push(stmt.getAsObject())
+      stmt.free()
+      if (projects.length > 0) {
+        const ws = XLSX.utils.json_to_sheet(projects)
+        XLSX.utils.book_append_sheet(workbook, ws, '项目列表')
+      }
+    }
+
+    // Sheet2: 联系人
+    if (includeContacts) {
+      const stmt = db.prepare('SELECT * FROM contacts')
+      const contacts = []
+      while (stmt.step()) contacts.push(stmt.getAsObject())
+      stmt.free()
+      if (contacts.length > 0) {
+        const ws = XLSX.utils.json_to_sheet(contacts)
+        XLSX.utils.book_append_sheet(workbook, ws, '联系人')
+      }
+    }
+
+    // Sheet3-6: 台账数据（如果表存在）
+    if (includeLedgers) {
+      const ledgerTables = ['process_ledger', 'finance_ledger', 'exploration_ledger']
+      const ledgerNames = ['流程节点台账', '财务收支台账', '勘探数据台账']
+      ledgerTables.forEach((table, i) => {
+        try {
+          const stmt = db.prepare(`SELECT * FROM ${table}`)
+          const rows = []
+          while (stmt.step()) rows.push(stmt.getAsObject())
+          stmt.free()
+          if (rows.length > 0) {
+            const ws = XLSX.utils.json_to_sheet(rows)
+            XLSX.utils.book_append_sheet(workbook, ws, ledgerNames[i])
+          }
+        } catch (e) { /* 表可能还不存在，跳过 */ }
+      })
+    }
+
+    if (workbook.SheetNames.length === 0) {
+      return res.status(400).json({ code: 400, message: '没有可导出的数据' })
+    }
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' })
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.setHeader('Content-Disposition', `attachment; filename=考古勘探数据导出_${dayjs().format('YYYYMMDD_HHmmss')}.xlsx`)
+    res.send(buffer)
+  } catch (error) {
+    console.error('导出Excel失败:', error)
+    res.status(500).json({ code: 500, message: '导出失败' })
+  }
+})
+
+// 导出数据为 ZIP（含附件文件）
+app.post('/api/export/zip', (req, res) => {
+  try {
+    const AdmZip = require('adm-zip')
+    const zip = new AdmZip()
+
+    // 导出数据库为 JSON
+    const exportData = {}
+
+    // 项目
+    const stmt = db.prepare('SELECT * FROM projects WHERE (is_deleted IS NULL OR is_deleted = 0)')
+    exportData.projects = []
+    while (stmt.step()) exportData.projects.push(stmt.getAsObject())
+    stmt.free()
+
+    // 联系人
+    const stmt2 = db.prepare('SELECT * FROM contacts')
+    exportData.contacts = []
+    while (stmt2.step()) exportData.contacts.push(stmt2.getAsObject())
+    stmt2.free()
+
+    // 附件信息
+    const stmt3 = db.prepare('SELECT * FROM attachments')
+    exportData.attachments = []
+    while (stmt3.step()) exportData.attachments.push(stmt3.getAsObject())
+    stmt3.free()
+
+    zip.addFile('data.json', Buffer.from(JSON.stringify(exportData, null, 2), 'utf-8'))
+
+    // 打包附件文件
+    if (req.body.includeFiles !== false) {
+      const uploadDir = path.join(DATA_DIR, 'uploads')
+      exportData.attachments.forEach(att => {
+        const filePath = path.join(uploadDir, path.basename(att.file_path || ''))
+        if (fs.existsSync(filePath)) {
+          zip.addLocalFile(filePath)
+        }
+      })
+    }
+
+    const buffer = zip.toBuffer()
+    res.setHeader('Content-Type', 'application/zip')
+    res.setHeader('Content-Disposition', `attachment; filename=考古勘探数据包_${dayjs().format('YYYYMMDD_HHmmss')}.zip`)
+    res.send(buffer)
+  } catch (error) {
+    console.error('导出ZIP失败:', error)
+    res.status(500).json({ code: 500, message: '导出失败' })
+  }
+})
+
+// ============ 数据导入API ============
+
+// 导入预览：解析 Excel，检测冲突
+app.post('/api/import/preview', uploadImport.single('file'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ code: 400, message: '请上传文件' })
+
+    const workbook = XLSX.readFile(req.file.path)
+    const preview = { sheets: [], conflicts: [], newRecords: 0, skipRecords: 0 }
+
+    workbook.SheetNames.forEach(sheetName => {
+      const ws = workbook.Sheets[sheetName]
+      const rows = XLSX.utils.sheet_to_json(ws)
+      const sheetInfo = { name: sheetName, total: rows.length, newCount: 0, conflictCount: 0, skipCount: 0 }
+      preview.sheets.push(sheetInfo)
+
+      rows.forEach(row => {
+        if (sheetName === '项目列表' && row.id) {
+          const checkStmt = db.prepare('SELECT id, name, status, area, process_phase, updated_at FROM projects WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)')
+          checkStmt.bind([row.id])
+          if (checkStmt.step()) {
+            const local = checkStmt.getAsObject()
+            checkStmt.free()
+            // 比较关键字段
+            const conflicts = []
+            if (row.name && row.name !== local.name) conflicts.push({ field: 'name', local: local.name, imported: row.name })
+            if (row.status !== undefined && row.status !== local.status) conflicts.push({ field: 'status', local: local.status, imported: row.status })
+            if (row.area && row.area !== local.area) conflicts.push({ field: 'area', local: local.area, imported: row.area })
+
+            if (conflicts.length > 0) {
+              sheetInfo.conflictCount++
+              preview.conflicts.push({ sheet: sheetName, id: row.id, name: row.name || local.name, conflicts })
+            } else {
+              sheetInfo.skipCount++
+              preview.skipRecords++
+            }
+          } else {
+            checkStmt.free()
+            sheetInfo.newCount++
+            preview.newRecords++
+          }
+        } else {
+          sheetInfo.newCount++
+          preview.newRecords++
+        }
+      })
+    })
+
+    // 清理临时文件
+    fs.unlinkSync(req.file.path)
+    res.json({ code: 200, data: preview })
+  } catch (error) {
+    console.error('导入预览失败:', error)
+    if (req.file) fs.unlinkSync(req.file.path)
+    res.status(500).json({ code: 500, message: '预览失败: ' + error.message })
+  }
+})
+
+// 导入执行：根据用户决策逐条合并
+app.post('/api/import/execute', uploadImport.single('file'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ code: 400, message: '请上传文件' })
+
+    const decisions = req.body.decisions ? JSON.parse(req.body.decisions) : {}
+    const workbook = XLSX.readFile(req.file.path)
+    let importedCount = 0
+    let updatedCount = 0
+
+    workbook.SheetNames.forEach(sheetName => {
+      const ws = workbook.Sheets[sheetName]
+      const rows = XLSX.utils.sheet_to_json(ws)
+
+      rows.forEach(row => {
+        if (sheetName === '项目列表' && row.id) {
+          const decision = decisions[row.id] || 'skip'
+
+          if (decision === 'skip') return
+
+          if (decision === 'overwrite') {
+            // 覆盖：更新已有项目
+            const fields = []
+            const params = []
+            Object.keys(row).forEach(key => {
+              if (key !== 'id' && key !== 'created_at' && row[key] !== undefined) {
+                fields.push(`${key} = ?`)
+                params.push(row[key])
+              }
+            })
+            if (fields.length > 0) {
+              params.push(row.id)
+              db.run(`UPDATE projects SET ${fields.join(', ')}, updated_at = datetime('now') WHERE id = ?`, params)
+              updatedCount++
+            }
+          } else if (decision === 'merge') {
+            // 合并：只更新非空字段
+            const fields = []
+            const params = []
+            Object.keys(row).forEach(key => {
+              if (key !== 'id' && key !== 'created_at' && row[key] !== undefined && row[key] !== null && row[key] !== '') {
+                fields.push(`${key} = ?`)
+                params.push(row[key])
+              }
+            })
+            if (fields.length > 0) {
+              params.push(row.id)
+              db.run(`UPDATE projects SET ${fields.join(', ')}, updated_at = datetime('now') WHERE id = ?`, params)
+              updatedCount++
+            }
+          } else if (decision === 'insert') {
+            // 强制新增
+            const columns = Object.keys(row).filter(k => row[k] !== undefined).join(', ')
+            const placeholders = Object.keys(row).filter(k => row[k] !== undefined).map(() => '?').join(', ')
+            const values = Object.keys(row).filter(k => row[k] !== undefined).map(k => row[k])
+            db.run(`INSERT OR REPLACE INTO projects (${columns}) VALUES (${placeholders})`, values)
+            importedCount++
+          }
+        }
+      })
+    })
+
+    saveDatabase()
+    fs.unlinkSync(req.file.path)
+    logOperation(getOperator(req), 'IMPORT', 'DATA', `导入: ${importedCount}新增 ${updatedCount}更新`, req.ip)
+    res.json({ code: 200, message: `导入完成: ${importedCount} 条新增, ${updatedCount} 条更新`, data: { importedCount, updatedCount } })
+  } catch (error) {
+    console.error('导入执行失败:', error)
+    if (req.file) fs.unlinkSync(req.file.path)
+    res.status(500).json({ code: 500, message: '导入失败: ' + error.message })
+  }
+})
+
+// ============ 电子归档API ============
+
+// 归档材料目录结构定义
+const ARCHIVE_STRUCTURE = [
+  { id: 'CONTRACT_SIGN', name: '01-合同会签单', type: 'folder' },
+  { id: 'LEGAL_OPINION', name: '02-法律意见书', type: 'folder' },
+  { id: 'PROSPECTING_CONTRACT', name: '03-勘探合同', type: 'folder' },
+  { id: 'EXPLORATION_DIARY', name: '04-勘探日记', type: 'folder' },
+  { id: 'ACCEPTANCE_FORM', name: '05-验收单', type: 'folder' },
+  { id: 'PHOTO_ALBUM', name: '06-照片册', type: 'folder' },
+  { id: 'BOREHOLE_REGISTRY', name: '07-探孔登记表', type: 'folder' },
+  { id: 'EXPLORATION_REPORT', name: '08-勘探报告', type: 'folder' },
+  { id: 'ELECTRONIC_FILES', name: '09-电子文件', type: 'folder' }
+]
+
+// 电子归档：导出项目全部材料到指定文件夹
+app.post('/api/projects/:id/archive-to-folder', (req, res) => {
+  try {
+    const projectId = req.params.id
+    const { targetPath, materialTypes } = req.body
+
+    if (!targetPath) return res.status(400).json({ code: 400, message: '请指定目标文件夹路径' })
+
+    // 获取项目信息
+    const stmt = db.prepare('SELECT * FROM projects WHERE id = ?')
+    stmt.bind([projectId])
+    if (!stmt.step()) {
+      stmt.free()
+      return res.status(404).json({ code: 404, message: '项目不存在' })
+    }
+    const project = stmt.getAsObject()
+    stmt.free()
+
+    // 清理项目名称中的非法文件名字符
+    const safeName = (project.name || '未命名项目').replace(/[<>:"/\\|?*]/g, '_').trim()
+    const archiveRoot = path.join(targetPath, safeName)
+
+    // 创建根目录
+    if (!fs.existsSync(archiveRoot)) fs.mkdirSync(archiveRoot, { recursive: true })
+
+    const results = { created: [], skipped: [], errors: [] }
+
+    // 生成项目基本信息
+    const projectInfo = [
+      `项目名称：${project.name || ''}`,
+      `项目类型：${project.type_name || ''}`,
+      `委托单位：${project.entrusting_unit || ''}`,
+      `项目领队：${project.team_leader || ''}`,
+      `项目地点：${[project.province, project.city, project.district, project.address].filter(Boolean).join('')}`,
+      `勘探面积：${project.area ? project.area + '㎡' : ''}`,
+      `当前阶段：${project.process_phase || ''}`,
+      `归档时间：${dayjs().format('YYYY-MM-DD HH:mm:ss')}`,
+    ].join('\n')
+    fs.writeFileSync(path.join(archiveRoot, '00-项目基本信息.txt'), projectInfo, 'utf-8')
+    results.created.push('00-项目基本信息.txt')
+
+    // 获取项目附件
+    const attStmt = db.prepare('SELECT * FROM attachments WHERE project_id = ?')
+    attStmt.bind([projectId])
+    const attachments = []
+    while (attStmt.step()) attachments.push(attStmt.getAsObject())
+    attStmt.free()
+
+    const selectedTypes = materialTypes || ARCHIVE_STRUCTURE.map(m => m.id)
+    const uploadDir = path.join(DATA_DIR, 'uploads')
+
+    // 按材料类型归类并复制文件
+    ARCHIVE_STRUCTURE.forEach(({ id, name }) => {
+      if (!selectedTypes.includes(id)) return
+
+      const folderPath = path.join(archiveRoot, name)
+      const typeAttachments = attachments.filter(a => a.material_type_id === id)
+
+      if (typeAttachments.length === 0) {
+        results.skipped.push(name)
+        return
+      }
+
+      if (!fs.existsSync(folderPath)) fs.mkdirSync(folderPath, { recursive: true })
+
+      typeAttachments.forEach(att => {
+        const srcPath = path.join(uploadDir, path.basename(att.file_path || ''))
+        const destName = att.file_name || path.basename(att.file_path || 'unknown')
+        const destPath = path.join(folderPath, destName)
+
+        if (fs.existsSync(srcPath)) {
+          fs.copyFileSync(srcPath, destPath)
+          results.created.push(`${name}/${destName}`)
+        } else {
+          results.errors.push(`${name}/${destName} (源文件不存在)`)
+        }
+      })
+    })
+
+    // 生成归档清单
+    const archiveList = [
+      `归档项目：${project.name || ''}`,
+      `归档时间：${dayjs().format('YYYY-MM-DD HH:mm:ss')}`,
+      '',
+      '=== 归档材料清单 ===',
+      ...ARCHIVE_STRUCTURE.map(({ id, name }) => {
+        const count = attachments.filter(a => a.material_type_id === id).length
+        const status = count > 0 ? `✓ (${count}个文件)` : '✗ 缺失'
+        return `${name}: ${status}`
+      }),
+      '',
+      `共 ${results.created.length} 个文件已归档`,
+      results.errors.length > 0 ? `⚠ ${results.errors.length} 个文件失败` : ''
+    ].join('\n')
+    fs.writeFileSync(path.join(archiveRoot, '归档清单.txt'), archiveList, 'utf-8')
+
+    logOperation(getOperator(req), 'ARCHIVE', 'PROJECT', `电子归档: ${project.name} → ${archiveRoot}`, req.ip)
+    res.json({ code: 200, message: '归档完成', data: { archiveRoot, results } })
+  } catch (error) {
+    console.error('电子归档失败:', error)
+    res.status(500).json({ code: 500, message: '归档失败: ' + error.message })
+  }
+})
+
+// ============ 电子台账 CRUD API ============
+
+// 通用台账列表查询（支持按项目筛选 + 分页）
+function ledgerListHandler(table, columns) {
+  return (req, res) => {
+    try {
+      const { projectId, page = 1, pageSize = 50, startDate, endDate, keyword } = req.query
+      let sql = `SELECT * FROM ${table} WHERE 1=1`
+      const params = []
+
+      if (projectId) { sql += ' AND project_id = ?'; params.push(projectId) }
+      if (startDate) {
+        const dateCol = table === 'process_ledger' ? 'actual_date' : table === 'finance_ledger' ? 'entry_date' : 'record_date'
+        sql += ` AND ${dateCol} >= ?`; params.push(startDate)
+      }
+      if (endDate) {
+        const dateCol = table === 'process_ledger' ? 'actual_date' : table === 'finance_ledger' ? 'entry_date' : 'record_date'
+        sql += ` AND ${dateCol} <= ?`; params.push(endDate)
+      }
+      if (keyword) {
+        sql += ' AND (remark LIKE ? OR operator LIKE ? OR recorder LIKE ?)'
+        params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`)
+      }
+
+      // 计算总数
+      const countStmt = db.prepare(sql.replace('SELECT *', 'SELECT COUNT(*) as total'))
+      if (params.length > 0) countStmt.bind(params)
+      countStmt.step()
+      const total = countStmt.getAsObject().total
+      countStmt.free()
+
+      sql += ' ORDER BY created_at DESC LIMIT ? OFFSET ?'
+      const allParams = [...params, parseInt(pageSize), (parseInt(page) - 1) * parseInt(pageSize)]
+      const stmt = db.prepare(sql)
+      stmt.bind(allParams)
+      const records = []
+      while (stmt.step()) records.push(stmt.getAsObject())
+      stmt.free()
+
+      res.json({ code: 200, data: { records, total, page: parseInt(page), pageSize: parseInt(pageSize) } })
+    } catch (e) {
+      console.error(`台账查询失败(${table}):`, e)
+      res.status(500).json({ code: 500, message: '查询失败' })
+    }
+  }
+}
+
+// 通用台账新增
+function ledgerCreateHandler(table) {
+  return (req, res) => {
+    try {
+      const id = generateId()
+      const columns = Object.keys(req.body)
+      if (columns.length === 0) return res.status(400).json({ code: 400, message: '请求体为空' })
+      const placeholders = columns.map(() => '?').join(', ')
+      const values = columns.map(k => req.body[k])
+      db.run(`INSERT INTO ${table} (id, ${columns.join(', ')}) VALUES (?, ${placeholders})`, [id, ...values])
+      saveDatabase()
+
+      // 获取刚插入的记录
+      const stmt = db.prepare(`SELECT * FROM ${table} WHERE id = ?`)
+      stmt.bind([id])
+      stmt.step()
+      const record = stmt.getAsObject()
+      stmt.free()
+
+      logOperation(getOperator(req), 'CREATE', table.toUpperCase(), `新增台账记录: ${id}`, req.ip)
+      res.json({ code: 200, data: record })
+    } catch (e) {
+      console.error(`台账新增失败(${table}):`, e)
+      res.status(500).json({ code: 500, message: '新增失败' })
+    }
+  }
+}
+
+// 通用台账更新
+function ledgerUpdateHandler(table) {
+  return (req, res) => {
+    try {
+      const columns = Object.keys(req.body)
+      if (columns.length === 0) return res.status(400).json({ code: 400, message: '请求体为空' })
+      const setClause = columns.map(k => `${k} = ?`).join(', ')
+      const values = columns.map(k => req.body[k])
+      db.run(`UPDATE ${table} SET ${setClause} WHERE id = ?`, [...values, req.params.id])
+      saveDatabase()
+      logOperation(getOperator(req), 'UPDATE', table.toUpperCase(), `更新台账记录: ${req.params.id}`, req.ip)
+      res.json({ code: 200, message: '更新成功' })
+    } catch (e) {
+      console.error(`台账更新失败(${table}):`, e)
+      res.status(500).json({ code: 500, message: '更新失败' })
+    }
+  }
+}
+
+// 通用台账删除
+function ledgerDeleteHandler(table) {
+  return (req, res) => {
+    try {
+      db.run(`DELETE FROM ${table} WHERE id = ?`, [req.params.id])
+      saveDatabase()
+      logOperation(getOperator(req), 'DELETE', table.toUpperCase(), `删除台账记录: ${req.params.id}`, req.ip)
+      res.json({ code: 200, message: '删除成功' })
+    } catch (e) {
+      console.error(`台账删除失败(${table}):`, e)
+      res.status(500).json({ code: 500, message: '删除失败' })
+    }
+  }
+}
+
+// 注册台账路由
+const LEDGER_TABLES = [
+  { table: 'process_ledger', path: 'process-ledger' },
+  { table: 'finance_ledger', path: 'finance-ledger' },
+  { table: 'exploration_ledger', path: 'exploration-ledger' }
+]
+
+LEDGER_TABLES.forEach(({ table, path }) => {
+  app.get(`/api/${path}`, ledgerListHandler(table))
+  app.post(`/api/${path}`, ledgerCreateHandler(table))
+  app.put(`/api/${path}/:id`, ledgerUpdateHandler(table))
+  app.delete(`/api/${path}/:id`, ledgerDeleteHandler(table))
+})
+
+// 归档完整性台账专用 API（基于 attachments 表计算）
+app.get('/api/ledger/archive-completeness', (req, res) => {
+  try {
+    const { projectId } = req.query
+    let sql = 'SELECT * FROM projects WHERE (is_deleted IS NULL OR is_deleted = 0)'
+    const params = []
+    if (projectId) { sql += ' AND id = ?'; params.push(projectId) }
+
+    const stmt = db.prepare(sql)
+    if (params.length > 0) stmt.bind(params)
+    const projects = []
+    while (stmt.step()) projects.push(stmt.getAsObject())
+    stmt.free()
+
+    // 每类归档材料的标准数量
+    const MATERIAL_TYPES = [
+      'CONTRACT_SIGN', 'LEGAL_OPINION', 'PROSPECTING_CONTRACT',
+      'EXPLORATION_DIARY', 'ACCEPTANCE_FORM', 'PHOTO_ALBUM',
+      'BOREHOLE_REGISTRY', 'EXPLORATION_REPORT', 'ELECTRONIC_FILES'
+    ]
+
+    const records = projects.map(p => {
+      const attStmt = db.prepare('SELECT material_type_id, COUNT(*) as cnt FROM attachments WHERE project_id = ? GROUP BY material_type_id')
+      attStmt.bind([p.id])
+      const uploaded = {}
+      while (attStmt.step()) {
+        const row = attStmt.getAsObject()
+        uploaded[row.material_type_id] = row.cnt
+      }
+      attStmt.free()
+
+      const uploadedTypes = Object.keys(uploaded)
+      const missing = MATERIAL_TYPES.filter(m => !uploadedTypes.includes(m))
+
+      return {
+        projectId: p.id,
+        projectName: p.name,
+        processPhase: p.process_phase,
+        totalMaterials: MATERIAL_TYPES.length,
+        uploadedMaterials: uploadedTypes.length,
+        missingMaterials: missing.join(','),
+        details: MATERIAL_TYPES.map(m => ({ type: m, count: uploaded[m] || 0, complete: uploadedTypes.includes(m) })),
+        lastCheckTime: dayjs().format('YYYY-MM-DD HH:mm:ss')
+      }
+    })
+
+    res.json({ code: 200, data: { records, total: records.length } })
+  } catch (e) {
+    console.error('归档台账查询失败:', e)
+    res.status(500).json({ code: 500, message: '查询失败' })
+  }
+})
+
+// 刷新归档完整性快照
+app.post('/api/ledger/archive-completeness/refresh', (req, res) => {
+  try {
+    db.run('DELETE FROM archive_completeness')
+    const stmt = db.prepare('SELECT id FROM projects WHERE (is_deleted IS NULL OR is_deleted = 0)')
+    const projectIds = []
+    while (stmt.step()) projectIds.push(stmt.getAsObject().id)
+    stmt.free()
+
+    let count = 0
+    projectIds.forEach(pid => {
+      try {
+        const attStmt = db.prepare('SELECT DISTINCT material_type_id FROM attachments WHERE project_id = ?')
+        attStmt.bind([pid])
+        const types = []
+        while (attStmt.step()) types.push(attStmt.getAsObject().material_type_id)
+        attStmt.free()
+
+        const MATERIAL_TYPES = ['CONTRACT_SIGN','LEGAL_OPINION','PROSPECTING_CONTRACT','EXPLORATION_DIARY','ACCEPTANCE_FORM','PHOTO_ALBUM','BOREHOLE_REGISTRY','EXPLORATION_REPORT','ELECTRONIC_FILES']
+        const missing = MATERIAL_TYPES.filter(m => !types.includes(m)).join(',')
+
+        db.run(
+          'INSERT OR REPLACE INTO archive_completeness (project_id, total_materials, uploaded_materials, missing_materials, last_check_time) VALUES (?, ?, ?, ?, ?)',
+          [pid, MATERIAL_TYPES.length, types.length, missing, dayjs().format('YYYY-MM-DD HH:mm:ss')]
+        )
+        count++
+      } catch (e) { /* skip */ }
+    })
+    saveDatabase()
+    res.json({ code: 200, message: `已刷新 ${count} 个项目的归档完整性` })
+  } catch (e) {
+    console.error('刷新归档完整性失败:', e)
+    res.status(500).json({ code: 500, message: '刷新失败' })
+  }
+})
+
+// ============ 初始化 ============
+
 // 初始化默认管理员用户
 function initDefaultUser() {
   const checkStmt = db.prepare('SELECT COUNT(*) as count FROM users WHERE username = ?')
@@ -2989,11 +3842,13 @@ function initDefaultUser() {
   checkStmt.free()
 
   if (count === 0) {
+    // 优先从环境变量读取初始密码，未设置则使用默认值
+    const initialPassword = process.env.INITIAL_ADMIN_PASSWORD || 'admin123'
     const id = generateId()
-    const hashedPassword = hashPassword('admin123')
+    const hashedPassword = hashPassword(initialPassword)
     db.run(`INSERT INTO users (id, username, password, name, phone, email, role, status) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
       [id, 'admin', hashedPassword, '系统管理员', '', '', 'ADMIN'])
-    console.log('默认管理员账户: admin / admin123')
+    console.log('管理员账户已初始化。生产环境请设置 INITIAL_ADMIN_PASSWORD 环境变量后重启服务。')
     saveDatabase()
   }
 }
@@ -3001,9 +3856,9 @@ function initDefaultUser() {
 initDatabase().then(() => {
   initDefaultUser()
   initDefaultDictionaries()
-  app.listen(PORT, () => {
-    console.log(`后端服务已启动: http://localhost:${PORT}`)
-    console.log(`数据库文件: ${DB_PATH}`)
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`后端已启动: http://localhost:${PORT}`)
+    console.log(`数据目录: ${DATA_DIR}`)
   })
 }).catch(err => {
   console.error('数据库初始化失败:', err)

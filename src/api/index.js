@@ -15,9 +15,11 @@
 // 切换开关：true = 用本地 Mock 数据离线开发，false = 连接真实后端 API
 export const USE_MOCK = false
 
-// 后端地址：开发环境走 Vite 代理（空字符串），生产环境直接连后端
+// 后端地址：开发环境走 Vite 代理（空字符串），Electron/生产环境直接连后端
 const isDev = import.meta.env.DEV
-export const API_BASE_URL = isDev ? '' : `http://${window.location.hostname}:3002`
+const isElectron = typeof window !== 'undefined' && window.electronAPI?.isElectron
+const hostname = typeof window !== 'undefined' ? (window.location.hostname || 'localhost') : 'localhost'
+export const API_BASE_URL = isDev ? '' : `http://${hostname}:3002`
 
 // 请求超时：30秒（考虑到政务外网弱网环境）
 export const API_TIMEOUT = 30000

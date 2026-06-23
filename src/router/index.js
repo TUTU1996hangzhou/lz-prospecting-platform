@@ -138,6 +138,42 @@ const routes = [
       requiresAuth: true
     }
   },
+  // ===== 电子台账 =====
+  {
+    path: '/ledger/archive',
+    name: 'ArchiveLedger',
+    component: () => import('../views/ledger/ArchiveLedger.vue'),
+    meta: { title: '归档材料台账', menuIndex: 'ArchiveLedger', requiresAuth: true }
+  },
+  {
+    path: '/ledger/process',
+    name: 'ProcessLedger',
+    component: () => import('../views/ledger/ProcessLedger.vue'),
+    meta: { title: '流程节点台账', menuIndex: 'ProcessLedger', requiresAuth: true }
+  },
+  {
+    path: '/ledger/finance',
+    name: 'FinanceLedger',
+    component: () => import('../views/ledger/FinanceLedger.vue'),
+    meta: { title: '财务收支台账', menuIndex: 'FinanceLedger', requiresAuth: true }
+  },
+  {
+    path: '/ledger/exploration',
+    name: 'ExplorationLedger',
+    component: () => import('../views/ledger/ExplorationLedger.vue'),
+    meta: { title: '勘探数据台账', menuIndex: 'ExplorationLedger', requiresAuth: true }
+  },
+  // ===== 数据交换 =====
+  {
+    path: '/data-exchange',
+    name: 'DataExchange',
+    component: () => import('../views/exchange/DataExchange.vue'),
+    meta: {
+      title: '数据交换',
+      menuIndex: 'DataExchange',
+      requiresAuth: true
+    }
+  },
   {
     path: '/dashboard',
     name: 'Dashboard',

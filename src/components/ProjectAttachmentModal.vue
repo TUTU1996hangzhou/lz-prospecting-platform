@@ -245,6 +245,17 @@ const uploadFile = async (file, materialTypeId) => {
       entry.progress = 100
     }
 
+    // 检测重复文件（后端指纹去重）
+    if (res.data?.duplicate) {
+      const dup = res.data.existingFile
+      ElMessage.warning({
+        message: `文件重复：「${dup.fileName}」已在项目「${dup.projectName || dup.projectId}」中上传过（${dup.uploadTime}），已跳过`,
+        duration: 5000
+      })
+      setTimeout(() => removeUploadEntry(materialTypeId, uploadId), 800)
+      return
+    }
+
     // 将上传成功的文件添加到列表
     const material = attachmentList.value.find(
       item => item.materialTypeId === materialTypeId
